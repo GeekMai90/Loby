@@ -4,6 +4,10 @@ All notable changes to Loby should be recorded here.
 
 This project uses a pragmatic changelog format while it is still pre-release.
 
+## 0.6.2 - 2026-12-08
+
+- 升级 macOS 正式版构建环境至 `macos-26`（链接 macOS 26 SDK，`minos` 保持 11.0 兼容），修复正式版在 macOS 26 上窗口左上角红绿灯按钮退回旧版小尺寸且与工具栏图标未对齐的问题。
+
 ## 0.6.1 - 2026-12-08
 
 - 全面优化桌面端启动、写作库加载与编辑性能：将启动及重型本地 I/O 原生命令移出主线程，消除启动后首次点击文稿卡顿转圈；优化 frontmatter 单次解析、项目与文稿索引、增量搜索、无用图片扫描、AI 流式审阅装饰与 Markdown/公众号发布渲染，并按需懒加载玻璃材质依赖以降低首屏 JS 体积。
