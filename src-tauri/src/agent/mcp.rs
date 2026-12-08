@@ -78,8 +78,10 @@ struct CachedMcpDiscovery {
 }
 
 #[tauri::command]
-pub(crate) fn list_mcp_servers() -> Result<Vec<McpServerConfig>, String> {
-    Ok(load_store()?.servers)
+pub(crate) async fn list_mcp_servers() -> Result<Vec<McpServerConfig>, String> {
+    tauri::async_runtime::spawn_blocking(|| Ok(load_store()?.servers))
+        .await
+        .map_err(|error| error.to_string())?
 }
 
 #[tauri::command]

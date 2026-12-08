@@ -21,6 +21,7 @@ import {
   type MouseEvent as ReactMouseEvent,
 } from "react";
 import type {
+  AiChangeBlock,
   AiChangeSet,
   AppThemePreference,
   AssistantPresentation,
@@ -160,6 +161,7 @@ const LOBY_GITHUB_URL = "https://github.com/GeekMai90/Loby";
 const LOBY_GITEE_URL = "https://gitee.com/geekmai/Loby-Releases";
 type ActiveWorkspaceRegion = "navigation" | "list" | "editor" | "assistant";
 type SheetDragNavigationPreview = { mode: "library" } | { mode: "project"; projectId: string };
+const EMPTY_REVIEW_CHANGES: AiChangeBlock[] = [];
 function App() {
   const fileManagerName = getFileManagerName();
   const initialSettings = useMemo(() => loadAgentSettings(), []);
@@ -573,7 +575,7 @@ function App() {
     onFocusModeChange: setFocusMode,
     onLibraryRailOpenChange: setLibraryRailOpen,
     onSheetRailOpenChange: setSheetRailOpen,
-    onInspectorOpenChange: setInspectorOpen,
+    onInspectorOpenChange: setInspectorOpenWithMotion,
     onRailModeSwitchExpandedChange: documentRailMode.setRailModeSwitchExpanded,
   });
   const workspaceNavigation = useWorkspaceNavigation({
@@ -2064,7 +2066,7 @@ function App() {
                 }
                 onBackToLibrary={() => {
                   documentRailMode.showSheetListRail();
-                  setSidebarMode("library");
+                  startTransition(() => setSidebarMode("library"));
                 }}
                 onEditProject={projectDialogs.openEditProjectDialog}
                 onCreateProjectGroup={() => projectDialogs.openGroupDialog(displayedSidebarProject.id)}
@@ -2320,7 +2322,9 @@ function App() {
                       previewBusy={sheetPreviewBusy}
                       typewriterMode={typewriterMode}
                       typography={editorTypography}
-                      reviewChanges={previewedVersion || aiReviewPreviewActive ? [] : aiChangeSetReview.activeSheetReviewChanges}
+                      reviewChanges={
+                        previewedVersion || aiReviewPreviewActive ? EMPTY_REVIEW_CHANGES : aiChangeSetReview.activeSheetReviewChanges
+                      }
                       readOnly={Boolean(previewedVersion) || aiReviewPreviewActive}
                       versionPreviewActive={Boolean(previewedVersion)}
                       onCreateEditor={(view) => {

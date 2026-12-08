@@ -74,9 +74,12 @@ pub(crate) fn save_document_to_path(
     let _write_guard = library_write_lock()
         .lock()
         .map_err(|error| error.to_string())?;
-    fs::create_dir_all(root.join("inbox")).map_err(|error| error.to_string())?;
-    fs::create_dir_all(root.join("notes")).map_err(|error| error.to_string())?;
-    fs::create_dir_all(root.join("projects")).map_err(|error| error.to_string())?;
+    for dir in ["inbox", "notes", "projects"] {
+        let target = root.join(dir);
+        if !target.is_dir() {
+            fs::create_dir_all(&target).map_err(|error| error.to_string())?;
+        }
+    }
 
     let group_dir = if project.id == INBOX_PROJECT_ID {
         root.join("inbox")
@@ -102,7 +105,9 @@ pub(crate) fn save_document_to_path(
             .unwrap_or_else(|| project_group_from_folder("待整理"));
         project_dir.join(safe_visible_path_segment(&group.title, &group.id))
     };
-    fs::create_dir_all(&group_dir).map_err(|error| error.to_string())?;
+    if !group_dir.is_dir() {
+        fs::create_dir_all(&group_dir).map_err(|error| error.to_string())?;
+    }
 
     let mut cache = sheet_path_cache()
         .lock()
@@ -152,7 +157,9 @@ fn save_inbox_project(
     for sheet in &project.sheets {
         let markdown_path =
             relocate_markdown_path_for_sheet(&inbox_dir, sheet, existing_sheet_paths)?;
-        write_if_changed(&markdown_path, render_sheet_markdown(sheet))?;
+        write_if_changed_with(&markdown_path, render_sheet_markdown(sheet), || {
+            super::watcher::record_internal_write(&markdown_path)
+        })?;
     }
     Ok(())
 }
@@ -198,7 +205,9 @@ fn save_notes_project(
         fs::create_dir_all(&group_dir).map_err(|error| error.to_string())?;
         let markdown_path =
             relocate_markdown_path_for_sheet(&group_dir, sheet, existing_sheet_paths)?;
-        write_if_changed(&markdown_path, render_sheet_markdown(sheet))?;
+        write_if_changed_with(&markdown_path, render_sheet_markdown(sheet), || {
+            super::watcher::record_internal_write(&markdown_path)
+        })?;
     }
 
     remove_empty_legacy_folder(&notes_dir, "收件箱")?;
@@ -232,18 +241,20 @@ fn save_writing_project(
         fs::create_dir_all(&group_dir).map_err(|error| error.to_string())?;
         let markdown_path =
             relocate_markdown_path_for_sheet(&group_dir, sheet, existing_sheet_paths)?;
-        write_if_changed(&markdown_path, render_sheet_markdown(sheet))?;
+        write_if_changed_with(&markdown_path, render_sheet_markdown(sheet), || {
+            super::watcher::record_internal_write(&markdown_path)
+        })?;
     }
 
     remove_empty_legacy_folder(&project_dir, "默认组")?;
-    write_if_changed(
-        &project_dir.join("project.toml"),
-        render_project_toml(project),
-    )?;
-    write_if_changed(
-        &project_dir.join("README.md"),
-        render_project_readme(project),
-    )?;
+    let toml_path = project_dir.join("project.toml");
+    write_if_changed_with(&toml_path, render_project_toml(project), || {
+        super::watcher::record_internal_write(&toml_path)
+    })?;
+    let readme_path = project_dir.join("README.md");
+    write_if_changed_with(&readme_path, render_project_readme(project), || {
+        super::watcher::record_internal_write(&readme_path)
+    })?;
     Ok(())
 }
 
@@ -427,15 +438,66 @@ fn resolve_or_create_project_dir_for_identity(
     Ok(project_dir)
 }
 
+fn read_frontmatter_prefix(path: &Path) -> Option<String> {
+    use std::io::{BufRead, BufReader};
+    let file = fs::File::open(path).ok()?;
+    let mut reader = BufReader::new(file);
+    let mut prefix = String::with_capacity(512);
+    let mut first_line = String::new();
+    if reader.read_line(&mut first_line).ok()? == 0 {
+        return None;
+    }
+    let normalized_first = first_line.strip_prefix('\u{feff}').unwrap_or(&first_line);
+    if normalized_first != "---\n" && normalized_first != "---\r\n" {
+        return None;
+    }
+    prefix.push_str("---\n");
+    let mut line = String::new();
+    let max_bytes = 64 * 1024;
+    while prefix.len() < max_bytes {
+        line.clear();
+        let read = reader.read_line(&mut line).ok()?;
+        if read == 0 {
+            return None;
+        }
+        if line == "---\n" || line == "---\r\n" || line == "---" {
+            prefix.push_str("---\n");
+            return Some(prefix);
+        }
+        prefix.push_str(&line);
+    }
+    None
+}
+
 fn markdown_file_belongs_to_sheet(path: &Path, sheet_id: &str) -> bool {
     if !path.is_file() {
         return false;
     }
-    fs::read_to_string(path)
-        .ok()
-        .and_then(|raw| sheet_frontmatter_value(&raw, "id"))
+    let raw = read_frontmatter_prefix(path).or_else(|| fs::read_to_string(path).ok());
+    raw.and_then(|raw| sheet_frontmatter_value(&raw, "id"))
         .as_deref()
         == Some(sheet_id)
+}
+
+pub(super) fn cached_or_scan_markdown_path_for_sheet(
+    root: &Path,
+    sheet_id: &str,
+) -> Option<PathBuf> {
+    if let Ok(cache) = sheet_path_cache().lock() {
+        if let Some(cached_path) = cache.get(root).and_then(|paths| paths.get(sheet_id)) {
+            if markdown_file_belongs_to_sheet(cached_path, sheet_id) {
+                return Some(cached_path.clone());
+            }
+        }
+    }
+    let found = existing_markdown_path_for_sheet(root, sheet_id)?;
+    if let Ok(mut cache) = sheet_path_cache().lock() {
+        cache
+            .entry(root.to_path_buf())
+            .or_default()
+            .insert(sheet_id.to_string(), found.clone());
+    }
+    Some(found)
 }
 
 pub(super) fn unique_directory_path(parent: &Path, base_name: &str) -> PathBuf {

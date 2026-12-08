@@ -6,7 +6,9 @@
  */
 import type { EditorView } from "@codemirror/view";
 import { useEffect, useMemo, useState, type RefObject } from "react";
-import type { AiChangeSet, WritingSheet } from "@/shared/types";
+import type { AiChangeBlock, AiChangeSet, WritingSheet } from "@/shared/types";
+
+const EMPTY_REVIEW_CHANGES: AiChangeBlock[] = [];
 import {
   acceptAiChangeSet,
   filterVisibleAiChangeSetIds,
@@ -51,7 +53,10 @@ export function useAiChangeSetReview({
     () => activeSheetChangeSets.filter((changeSet) => shownChangeSetIds.includes(changeSet.id)),
     [activeSheetChangeSets, shownChangeSetIds],
   );
-  const activeSheetReviewChanges = useMemo(() => shownChangeSets.flatMap(positionAiReviewChanges), [shownChangeSets]);
+  const activeSheetReviewChanges = useMemo(
+    () => (shownChangeSets.length === 0 ? EMPTY_REVIEW_CHANGES : shownChangeSets.flatMap(positionAiReviewChanges)),
+    [shownChangeSets],
+  );
   const reviewPreviewBody = useMemo(
     () => resolveAiReviewPreviewBody(activeSheetChangeSets, hiddenChangeSetIds),
     [activeSheetChangeSets, hiddenChangeSetIds],

@@ -108,13 +108,17 @@ pub(crate) fn default_library_path() -> Result<String, String> {
 }
 
 #[tauri::command]
-pub(crate) fn load_library() -> Result<Vec<WritingProject>, String> {
-    load_active_library_from_path(library_root()?)
+pub(crate) async fn load_library() -> Result<Vec<WritingProject>, String> {
+    tauri::async_runtime::spawn_blocking(|| load_active_library_from_path(library_root()?))
+        .await
+        .map_err(|error| error.to_string())?
 }
 
 #[tauri::command]
-pub(crate) fn load_library_at(path: String) -> Result<Vec<WritingProject>, String> {
-    load_active_library_from_path(PathBuf::from(path))
+pub(crate) async fn load_library_at(path: String) -> Result<Vec<WritingProject>, String> {
+    tauri::async_runtime::spawn_blocking(move || load_active_library_from_path(PathBuf::from(path)))
+        .await
+        .map_err(|error| error.to_string())?
 }
 
 #[tauri::command]
@@ -187,17 +191,21 @@ fn load_active_library_from_path(root: PathBuf) -> Result<Vec<WritingProject>, S
 }
 
 #[tauri::command]
-pub(crate) fn rebuild_library_index(
+pub(crate) async fn rebuild_library_index(
     path: String,
     repair_sheet_ids: Option<bool>,
 ) -> Result<LibraryRebuildResult, String> {
-    let root = PathBuf::from(path);
-    if repair_sheet_ids.unwrap_or(false) {
-        rebuild_library_index_with_id_repair_at(root)
-    } else {
-        let projects = rebuild_library_index_at(root)?;
-        Ok(LibraryRebuildResult::without_id_changes(projects))
-    }
+    tauri::async_runtime::spawn_blocking(move || {
+        let root = PathBuf::from(path);
+        if repair_sheet_ids.unwrap_or(false) {
+            rebuild_library_index_with_id_repair_at(root)
+        } else {
+            let projects = rebuild_library_index_at(root)?;
+            Ok(LibraryRebuildResult::without_id_changes(projects))
+        }
+    })
+    .await
+    .map_err(|error| error.to_string())?
 }
 
 pub(crate) fn rebuild_library_index_at(root: PathBuf) -> Result<Vec<WritingProject>, String> {
@@ -252,16 +260,22 @@ fn rebuild_library_index_with_id_repair_at(root: PathBuf) -> Result<LibraryRebui
 }
 
 #[tauri::command]
-pub(crate) fn save_library(projects: Vec<WritingProject>) -> Result<String, String> {
-    save_library_to_path(library_root()?, projects)
+pub(crate) async fn save_library(projects: Vec<WritingProject>) -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(move || save_library_to_path(library_root()?, projects))
+        .await
+        .map_err(|error| error.to_string())?
 }
 
 #[tauri::command]
-pub(crate) fn save_library_at(
+pub(crate) async fn save_library_at(
     path: String,
     projects: Vec<WritingProject>,
 ) -> Result<String, String> {
-    save_library_to_path(PathBuf::from(path), projects)
+    tauri::async_runtime::spawn_blocking(move || {
+        save_library_to_path(PathBuf::from(path), projects)
+    })
+    .await
+    .map_err(|error| error.to_string())?
 }
 
 #[tauri::command]
@@ -305,24 +319,27 @@ pub(crate) fn move_project_group_files_to_default(
 }
 
 #[tauri::command]
-pub(crate) fn save_document_at(
+pub(crate) async fn save_document_at(
     path: String,
     project: DocumentProjectContext,
     sheet: WritingSheet,
     revision: u64,
 ) -> Result<DocumentSaveReceipt, String> {
-    save_document_to_path(PathBuf::from(path), project, sheet, revision)
+    tauri::async_runtime::spawn_blocking(move || {
+        save_document_to_path(PathBuf::from(path), project, sheet, revision)
+    })
+    .await
+    .map_err(|error| error.to_string())?
 }
 
-#[tauri::command]
-pub(crate) fn resolve_sheet_path(path: String, sheet_id: String) -> Result<String, String> {
+fn resolve_sheet_path_at(path: String, sheet_id: String) -> Result<String, String> {
     let sheet_id = sheet_id.trim();
     if sheet_id.is_empty() {
         return Err("文稿 ID 不能为空。".to_string());
     }
 
     let root = PathBuf::from(path);
-    let markdown_path = save::existing_markdown_path_for_sheet(&root, sheet_id)
+    let markdown_path = save::cached_or_scan_markdown_path_for_sheet(&root, sheet_id)
         .ok_or_else(|| "找不到当前文稿的本地 Markdown 文件。".to_string())?;
     Ok(markdown_path
         .canonicalize()
@@ -332,11 +349,22 @@ pub(crate) fn resolve_sheet_path(path: String, sheet_id: String) -> Result<Strin
 }
 
 #[tauri::command]
-pub(crate) fn save_library_metadata_at(
+pub(crate) async fn resolve_sheet_path(path: String, sheet_id: String) -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(move || resolve_sheet_path_at(path, sheet_id))
+        .await
+        .map_err(|error| error.to_string())?
+}
+
+#[tauri::command]
+pub(crate) async fn save_library_metadata_at(
     path: String,
     projects: Vec<WritingProject>,
 ) -> Result<String, String> {
-    save_library_metadata_to_path(PathBuf::from(path), projects)
+    tauri::async_runtime::spawn_blocking(move || {
+        save_library_metadata_to_path(PathBuf::from(path), projects)
+    })
+    .await
+    .map_err(|error| error.to_string())?
 }
 
 fn load_library_index(root: &Path) -> Result<Vec<WritingProject>, String> {
@@ -757,7 +785,7 @@ mod library_directory_tests {
         fs::write(&actual_path, "---\nid: sheet-real\n---\n\n# 真实文稿\n")
             .map_err(|error| error.to_string())?;
 
-        let resolved = resolve_sheet_path(root.display().to_string(), "sheet-real".to_string())?;
+        let resolved = resolve_sheet_path_at(root.display().to_string(), "sheet-real".to_string())?;
         assert_eq!(
             PathBuf::from(resolved),
             fs::canonicalize(&actual_path).map_err(|error| error.to_string())?

@@ -305,6 +305,7 @@ function buildImagePreviewDecorations(
       decoratedLines.add(lineNumber);
 
       const line = view.state.doc.line(lineNumber);
+      if (!line.text.includes("!")) continue;
       const image = parseImageLine(line.text);
       if (!image) continue;
 

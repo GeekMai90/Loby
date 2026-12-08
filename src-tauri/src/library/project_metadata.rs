@@ -7,17 +7,28 @@ use crate::models::{
     ProjectGroup, ProjectPublishingBinding, ProjectWritingBrief, PublishingChecklistItem,
     PublishingGroupMapping, WritingProject, WritingSheet,
 };
+use std::collections::HashMap;
 use std::fs;
 use std::path::Path;
 use toml::value::Table;
 
-pub(super) fn apply_project_toml_metadata(project_dir: &Path, project: &mut WritingProject) {
-    let Ok(raw) = fs::read_to_string(project_dir.join("project.toml")) else {
-        return;
-    };
-    let Ok(document) = raw.parse::<toml::Value>() else {
-        return;
-    };
+pub(super) fn read_project_toml_document(project_dir: &Path) -> Option<toml::Value> {
+    let raw = fs::read_to_string(project_dir.join("project.toml")).ok()?;
+    raw.parse::<toml::Value>().ok()
+}
+
+pub(super) fn project_id_from_toml_document(document: &toml::Value) -> Option<String> {
+    document
+        .get("project")
+        .and_then(toml::Value::as_table)
+        .and_then(|table| table.get("id"))
+        .and_then(toml::Value::as_str)
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(str::to_string)
+}
+
+pub(super) fn apply_project_toml_document(document: &toml::Value, project: &mut WritingProject) {
     let generated_by_loby = document
         .get("loby")
         .and_then(toml::Value::as_table)
@@ -34,31 +45,31 @@ pub(super) fn apply_project_toml_metadata(project_dir: &Path, project: &mut Writ
     if let Some(table) = document.get("projectGoal").and_then(toml::Value::as_table) {
         project.project_goal = project_goal_from_toml(table);
     }
-    project.publishing_binding = project_publishing_binding_from_toml(project, &document);
+    project.publishing_binding = project_publishing_binding_from_toml(project, document);
     apply_array_if_present_or_generated(
-        &document,
+        document,
         "documentPropertyDefinitions",
         generated_by_loby,
         &mut project.document_property_definitions,
         document_property_definition_from_toml,
     );
     apply_array_if_present_or_generated(
-        &document,
+        document,
         "groups",
         generated_by_loby,
         &mut project.groups,
         project_group_from_toml,
     );
-    apply_sheet_metadata(&document, generated_by_loby, &mut project.sheets);
+    apply_sheet_metadata(document, generated_by_loby, &mut project.sheets);
     apply_array_if_present_or_generated(
-        &document,
+        document,
         "publishingChecklist",
         generated_by_loby,
         &mut project.publishing_checklist,
         publishing_checklist_item_from_toml,
     );
     apply_array_if_present_or_generated(
-        &document,
+        document,
         "exportHistory",
         generated_by_loby,
         &mut project.export_history,
@@ -252,18 +263,17 @@ fn apply_sheet_metadata(
     if values.is_none() && !generated_by_loby {
         return;
     }
-    let mut existing = std::mem::take(sheets);
+    let mut existing: HashMap<String, WritingSheet> = std::mem::take(sheets)
+        .into_iter()
+        .map(|sheet| (sheet.id.clone(), sheet))
+        .collect();
     *sheets = values
         .into_iter()
         .flatten()
         .filter_map(|value| {
             let table = value.as_table()?;
             let id = table_string(table, "id")?;
-            let mut sheet = existing
-                .iter()
-                .position(|sheet| sheet.id == id)
-                .map(|index| existing.remove(index))
-                .unwrap_or_else(|| empty_sheet(id));
+            let mut sheet = existing.remove(&id).unwrap_or_else(|| empty_sheet(id));
             if let Some(title) = table_string(table, "title") {
                 sheet.title = title;
             }

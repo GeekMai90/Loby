@@ -4,11 +4,11 @@
  * [POS]: 写作活动 feature 的项目进度投影，在可见 rail 中消费项目事实但不重复扫描正文
  * [PROTOCOL]: 变更时更新此头部，然后检查 AGENTS.md
  */
-import type { CSSProperties } from "react";
+import { memo, type CSSProperties } from "react";
 import { normalizeProjectGoal, projectGoalProgressForValue, projectGoalValue } from "@/features/writing-activity/model/writingGoals";
 import type { WritingProject } from "@/shared/types";
 
-export function ProjectGoalProgress({ project }: { project: WritingProject }) {
+export const ProjectGoalProgress = memo(function ProjectGoalProgress({ project }: { project: WritingProject }) {
   const goal = normalizeProjectGoal(project);
   if (!goal.enabled) return null;
 
@@ -49,4 +49,4 @@ export function ProjectGoalProgress({ project }: { project: WritingProject }) {
       </div>
     </div>
   );
-}
+});

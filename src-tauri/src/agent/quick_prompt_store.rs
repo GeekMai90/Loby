@@ -14,9 +14,8 @@ fn quick_prompts_path(path: &str) -> PathBuf {
         .join("quick-prompts.json")
 }
 
-#[tauri::command]
-pub(crate) fn load_quick_prompts(path: String) -> Result<serde_json::Value, String> {
-    let prompts_path = quick_prompts_path(&path);
+fn load_quick_prompts_at(path: &str) -> Result<serde_json::Value, String> {
+    let prompts_path = quick_prompts_path(path);
     if !prompts_path.exists() {
         return Ok(json!({ "version": 1, "prompts": [] }));
     }
@@ -25,15 +24,33 @@ pub(crate) fn load_quick_prompts(path: String) -> Result<serde_json::Value, Stri
     serde_json::from_str(&raw).map_err(|error| error.to_string())
 }
 
-#[tauri::command]
-pub(crate) fn save_quick_prompts(path: String, store: serde_json::Value) -> Result<String, String> {
-    let prompts_path = quick_prompts_path(&path);
+fn save_quick_prompts_at(path: &str, store: serde_json::Value) -> Result<String, String> {
+    let prompts_path = quick_prompts_path(path);
     if let Some(parent) = prompts_path.parent() {
-        fs::create_dir_all(parent).map_err(|error| error.to_string())?;
+        if !parent.is_dir() {
+            fs::create_dir_all(parent).map_err(|error| error.to_string())?;
+        }
     }
     let payload = serde_json::to_string_pretty(&store).map_err(|error| error.to_string())?;
     write_if_changed(&prompts_path, payload)?;
     Ok(prompts_path.display().to_string())
+}
+
+#[tauri::command]
+pub(crate) async fn load_quick_prompts(path: String) -> Result<serde_json::Value, String> {
+    tauri::async_runtime::spawn_blocking(move || load_quick_prompts_at(&path))
+        .await
+        .map_err(|error| error.to_string())?
+}
+
+#[tauri::command]
+pub(crate) async fn save_quick_prompts(
+    path: String,
+    store: serde_json::Value,
+) -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(move || save_quick_prompts_at(&path, store))
+        .await
+        .map_err(|error| error.to_string())?
 }
 
 #[cfg(test)]
@@ -51,7 +68,7 @@ mod tests {
         }
 
         assert_eq!(
-            load_quick_prompts(root.display().to_string())?,
+            load_quick_prompts_at(&root.display().to_string())?,
             json!({ "version": 1, "prompts": [] })
         );
         let store = json!({
@@ -62,9 +79,9 @@ mod tests {
                 "content": "润色当前文稿"
             }]
         });
-        let saved_path = save_quick_prompts(root.display().to_string(), store.clone())?;
+        let saved_path = save_quick_prompts_at(&root.display().to_string(), store.clone())?;
         assert!(saved_path.ends_with(".loby/ai/quick-prompts.json"));
-        assert_eq!(load_quick_prompts(root.display().to_string())?, store);
+        assert_eq!(load_quick_prompts_at(&root.display().to_string())?, store);
 
         fs::remove_dir_all(&root).map_err(|error| error.to_string())?;
         Ok(())

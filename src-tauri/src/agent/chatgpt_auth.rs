@@ -239,12 +239,16 @@ async fn complete_pending_device_flow(
 }
 
 #[tauri::command]
-pub(crate) fn get_chatgpt_connection() -> Result<ChatGptConnection, String> {
-    if has_secret(CREDENTIAL_OWNER)? {
-        Ok(connection_from_bundle(&read_bundle()?))
-    } else {
-        Ok(disconnected())
-    }
+pub(crate) async fn get_chatgpt_connection() -> Result<ChatGptConnection, String> {
+    tauri::async_runtime::spawn_blocking(|| {
+        if has_secret(CREDENTIAL_OWNER)? {
+            Ok(connection_from_bundle(&read_bundle()?))
+        } else {
+            Ok(disconnected())
+        }
+    })
+    .await
+    .map_err(|error| error.to_string())?
 }
 
 #[tauri::command]

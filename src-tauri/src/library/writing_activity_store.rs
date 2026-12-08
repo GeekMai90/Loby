@@ -20,9 +20,8 @@ fn empty_activity() -> serde_json::Value {
     })
 }
 
-#[tauri::command]
-pub(crate) fn load_writing_activity(path: String) -> Result<serde_json::Value, String> {
-    let path = activity_path(&PathBuf::from(path));
+fn load_writing_activity_at(root: &Path) -> Result<serde_json::Value, String> {
+    let path = activity_path(root);
     if !path.exists() {
         return Ok(empty_activity());
     }
@@ -30,19 +29,35 @@ pub(crate) fn load_writing_activity(path: String) -> Result<serde_json::Value, S
     serde_json::from_str(&raw).map_err(|error| error.to_string())
 }
 
-#[tauri::command]
-pub(crate) fn save_writing_activity(
-    path: String,
-    activity: serde_json::Value,
-) -> Result<String, String> {
-    let root = PathBuf::from(path);
-    let path = activity_path(&root);
+fn save_writing_activity_at(root: &Path, activity: serde_json::Value) -> Result<String, String> {
+    let path = activity_path(root);
     if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent).map_err(|error| error.to_string())?;
+        if !parent.is_dir() {
+            fs::create_dir_all(parent).map_err(|error| error.to_string())?;
+        }
     }
     let payload = serde_json::to_string_pretty(&activity).map_err(|error| error.to_string())?;
     write_if_changed(&path, payload)?;
     Ok(path.display().to_string())
+}
+
+#[tauri::command]
+pub(crate) async fn load_writing_activity(path: String) -> Result<serde_json::Value, String> {
+    tauri::async_runtime::spawn_blocking(move || load_writing_activity_at(&PathBuf::from(path)))
+        .await
+        .map_err(|error| error.to_string())?
+}
+
+#[tauri::command]
+pub(crate) async fn save_writing_activity(
+    path: String,
+    activity: serde_json::Value,
+) -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        save_writing_activity_at(&PathBuf::from(path), activity)
+    })
+    .await
+    .map_err(|error| error.to_string())?
 }
 
 #[cfg(test)]
@@ -59,18 +74,15 @@ mod tests {
             fs::remove_dir_all(&root).map_err(|error| error.to_string())?;
         }
 
-        assert_eq!(
-            load_writing_activity(root.display().to_string())?,
-            empty_activity()
-        );
+        assert_eq!(load_writing_activity_at(&root)?, empty_activity());
         let activity = serde_json::json!({
             "version": 1,
             "checkIns": [{"date": "2026-07-19", "sheetId": "sheet-1"}],
             "celebratedTargets": {"sheet-1": [500]}
         });
-        let saved_path = save_writing_activity(root.display().to_string(), activity.clone())?;
+        let saved_path = save_writing_activity_at(&root, activity.clone())?;
         assert!(saved_path.ends_with(".loby/activity/writing-activity.json"));
-        assert_eq!(load_writing_activity(root.display().to_string())?, activity);
+        assert_eq!(load_writing_activity_at(&root)?, activity);
 
         fs::remove_dir_all(&root).map_err(|error| error.to_string())?;
         Ok(())

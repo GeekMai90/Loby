@@ -32,7 +32,7 @@ export function libraryRailSceneExit(direction: LibraryRailMotionDirection) {
 
 export function libraryRailMotionTransition(prefersReducedMotion: boolean | null): Transition {
   return {
-    duration: prefersReducedMotion ? 0.1 : 0.24,
+    duration: prefersReducedMotion ? 0.1 : 0.12,
     ease: LIBRARY_RAIL_MOTION_EASE,
   };
 }

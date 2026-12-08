@@ -47,8 +47,11 @@ export function InspectorPanel({ ai, presentation, onResizeStart, onActivate }: 
       initial={prefersReducedMotion ? false : hiddenTransitionState(presentation)}
       animate={{ opacity: 1, scale: 1, x: 0, y: 0 }}
       exit={prefersReducedMotion ? { opacity: 0 } : hiddenTransitionState(presentation)}
-      transition={{ duration: prefersReducedMotion ? 0.1 : docked ? 0.26 : 0.3, ease: [0.22, 1, 0.36, 1] }}
-      className={cn("inspector assistant-surface", `assistant-surface--${presentation}`)}
+      transition={{ duration: prefersReducedMotion ? 0.1 : docked ? 0.2 : 0.24, ease: [0.22, 1, 0.36, 1] }}
+      className={cn(
+        "inspector assistant-surface [backface-visibility:hidden] [contain:layout_paint] [will-change:transform,opacity]",
+        `assistant-surface--${presentation}`,
+      )}
       data-presentation={presentation}
       aria-label="AI 助手"
       onPointerDownCapture={activateFromPointer}

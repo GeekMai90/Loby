@@ -253,8 +253,10 @@ function isLocalWechatImageSource(source: string): boolean {
 }
 
 function applyHtmlTransforms(root: HTMLElement, theme: WechatThemeManifest, context: TemplateContext, warnings: string[]) {
+  const transforms = theme.custom?.htmlTransforms;
+  if (!transforms || transforms.length === 0) return;
   const protectedContent = protectWechatArticleContent(root);
-  for (const transform of theme.custom?.htmlTransforms ?? []) {
+  for (const transform of transforms) {
     const candidate = root.cloneNode(true) as HTMLElement;
     let targets: Element[];
     try {
@@ -360,20 +362,53 @@ function protectWechatArticleContent(root: HTMLElement): ProtectedWechatContent 
 }
 
 function getWechatArticleContentIssue(root: HTMLElement, protectedContent: ProtectedWechatContent): string | null {
-  const nextOrder = protectedContentOrder(root);
+  const nextOrder: string[] = [];
+  const textMatches = new Map<string, HTMLElement[]>();
+  const linkMatches = new Map<string, HTMLAnchorElement[]>();
+  const imageMatches = new Map<string, HTMLImageElement[]>();
+
+  for (const element of root.querySelectorAll<HTMLElement>("*")) {
+    const contentToken = element.dataset.lobyContentToken;
+    if (contentToken) {
+      nextOrder.push(`text:${contentToken}`);
+      const list = textMatches.get(contentToken);
+      if (list) list.push(element);
+      else textMatches.set(contentToken, [element]);
+    }
+    const protectedLink = element.dataset.lobyProtectedLink;
+    if (protectedLink) {
+      nextOrder.push(`link:${protectedLink}`);
+      if (element.tagName.toUpperCase() === "A") {
+        const list = linkMatches.get(protectedLink);
+        if (list) list.push(element as HTMLAnchorElement);
+        else linkMatches.set(protectedLink, [element as HTMLAnchorElement]);
+      }
+    }
+    const protectedImage = element.dataset.lobyProtectedImage;
+    if (protectedImage) {
+      nextOrder.push(`image:${protectedImage}`);
+      if (element.tagName.toUpperCase() === "IMG") {
+        const list = imageMatches.get(protectedImage);
+        if (list) list.push(element as HTMLImageElement);
+        else imageMatches.set(protectedImage, [element as HTMLImageElement]);
+      }
+    }
+  }
+
   if (!sameStringArray(protectedContent.order, nextOrder)) return "内容顺序发生变化";
   for (const [id, value] of protectedContent.text) {
-    const matches = root.querySelectorAll<HTMLElement>(`[data-loby-content-token="${id}"]`);
-    if (matches.length !== 1) return `文本片段 ${id} 数量发生变化`;
+    const matches = textMatches.get(id);
+    if (!matches || matches.length !== 1) return `文本片段 ${id} 数量发生变化`;
     if (matches[0].textContent !== value) return `文本片段 ${id} 被改写`;
   }
   for (const [id, href] of protectedContent.links) {
-    const matches = root.querySelectorAll<HTMLAnchorElement>(`a[data-loby-protected-link="${id}"]`);
-    if (matches.length !== 1 || (matches[0].getAttribute("href") ?? "") !== href) return `链接 ${id} 被修改`;
+    const matches = linkMatches.get(id);
+    if (!matches || matches.length !== 1 || (matches[0].getAttribute("href") ?? "") !== href) return `链接 ${id} 被修改`;
   }
   for (const [id, expected] of protectedContent.images) {
-    const matches = root.querySelectorAll<HTMLImageElement>(`img[data-loby-protected-image="${id}"]`);
+    const matches = imageMatches.get(id);
     if (
+      !matches ||
       matches.length !== 1 ||
       (matches[0].getAttribute("src") ?? "") !== expected.src ||
       (matches[0].getAttribute("alt") ?? "") !== expected.alt
@@ -401,7 +436,7 @@ function sameStringArray(left: string[], right: string[]): boolean {
 function copyElementPresentation(target: HTMLElement, source: HTMLElement) {
   for (const attribute of Array.from(target.attributes)) target.removeAttribute(attribute.name);
   for (const attribute of Array.from(source.attributes)) target.setAttribute(attribute.name, attribute.value);
-  target.innerHTML = source.innerHTML;
+  target.replaceChildren(...Array.from(source.childNodes));
 }
 
 function removeWechatContentProtection(root: HTMLElement) {
@@ -550,16 +585,21 @@ function applyCssDeclarations(
   inheritedVariables: Map<string, string>,
   unresolved: Set<string>,
 ): Map<string, string> {
-  if (declarations.length === 0) return new Map(inheritedVariables);
+  if (declarations.length === 0) return inheritedVariables;
   const sorted = [...declarations].sort(compareCssDeclarations);
-  const variables = new Map(inheritedVariables);
+  let variables = inheritedVariables;
   for (const declaration of sorted) {
-    if (declaration.property.startsWith("--")) variables.set(declaration.property, declaration.value);
+    if (declaration.property.startsWith("--")) {
+      if (variables === inheritedVariables) variables = new Map(inheritedVariables);
+      variables.set(declaration.property, declaration.value);
+    }
   }
   target.cssText = "";
   for (const declaration of sorted) {
     if (declaration.property.startsWith("--")) continue;
-    const value = resolveCssVariableFunctions(declaration.value, variables, new Set(), unresolved);
+    const value = declaration.value.includes("var(")
+      ? resolveCssVariableFunctions(declaration.value, variables, new Set(), unresolved)
+      : declaration.value;
     target.setProperty(declaration.property, value, declaration.priority);
   }
   return variables;

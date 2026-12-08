@@ -43,15 +43,19 @@ pub(crate) fn delete_agent_credential(provider: String) -> Result<(), String> {
 }
 
 #[tauri::command]
-pub(crate) fn get_agent_credential_status(
+pub(crate) async fn get_agent_credential_status(
     provider: String,
 ) -> Result<AgentCredentialStatus, String> {
-    let provider = normalize_credential_owner(&provider)?;
-    let configured = has_secret(&provider)?;
-    Ok(AgentCredentialStatus {
-        provider,
-        configured,
+    tauri::async_runtime::spawn_blocking(move || {
+        let provider = normalize_credential_owner(&provider)?;
+        let configured = has_secret(&provider)?;
+        Ok(AgentCredentialStatus {
+            provider,
+            configured,
+        })
     })
+    .await
+    .map_err(|error| error.to_string())?
 }
 
 pub(crate) fn read_provider_secret(provider: &str) -> Result<String, String> {

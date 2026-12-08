@@ -295,6 +295,9 @@ fn resize_for_publish(image: DynamicImage) -> DynamicImage {
 }
 
 fn flatten_onto_white(image: DynamicImage) -> RgbImage {
+    if !image.color().has_alpha() {
+        return image.into_rgb8();
+    }
     let rgba = image.to_rgba8();
     RgbImage::from_fn(rgba.width(), rgba.height(), |x, y| {
         let pixel = rgba.get_pixel(x, y).0;

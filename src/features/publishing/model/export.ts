@@ -176,33 +176,53 @@ function escapeAttribute(input: string): string {
   return input.replace(/"/g, "&quot;");
 }
 
-async function markdownToHtml(input: string): Promise<string> {
-  const [{ unified }, { default: remarkParse }, { default: remarkGfm }, { default: remarkRehype }, { default: rehypeStringify }] =
-    await Promise.all([
+interface CachedMarkdownProcessors {
+  parseSource: (value: string) => MarkdownAstNode;
+  renderHtml: (value: string) => Promise<string>;
+}
+
+let cachedMarkdownProcessorsPromise: Promise<CachedMarkdownProcessors> | null = null;
+
+function getMarkdownProcessors(): Promise<CachedMarkdownProcessors> {
+  if (!cachedMarkdownProcessorsPromise) {
+    cachedMarkdownProcessorsPromise = Promise.all([
       import("unified"),
       import("remark-parse"),
       import("remark-gfm"),
       import("remark-rehype"),
       import("rehype-stringify"),
-    ]);
+    ]).then(([{ unified }, { default: remarkParse }, { default: remarkGfm }, { default: remarkRehype }, { default: rehypeStringify }]) => {
+      const parser = unified().use(remarkParse).use(remarkGfm, { singleTilde: false }).freeze();
+      const renderer = unified()
+        .use(remarkParse)
+        .use(remarkGfm, { singleTilde: false })
+        .use(remarkLobyCjkStrongEmphasisBoundaryCleanup)
+        .use(remarkLobyInlineExtensions)
+        .use(remarkRehype)
+        .use(rehypeStringify)
+        .freeze();
+      return {
+        parseSource: (value: string) => parser.parse(value) as MarkdownAstNode,
+        renderHtml: async (value: string) => String(await renderer.process(value)),
+      };
+    });
+  }
+  return cachedMarkdownProcessorsPromise;
+}
 
+async function markdownToHtml(input: string): Promise<string> {
+  const { parseSource, renderHtml } = await getMarkdownProcessors();
   const source = renderObsidianImagesAsMarkdown(input);
-  const parseSource = (value: string) => unified().use(remarkParse).use(remarkGfm, { singleTilde: false }).parse(value) as MarkdownAstNode;
-  const sourceTree = parseSource(source);
-  const normalizedSource = normalizeCjkStrongEmphasis(source, {
-    protectedRanges: collectCjkStrongEmphasisProtectedRanges(sourceTree, source),
-    boundarySuffix: ` ${CJK_STRONG_EMPHASIS_BOUNDARY_MARKER}`,
-  });
+  let normalizedSource = source;
+  if (source.includes("**")) {
+    const sourceTree = parseSource(source);
+    normalizedSource = normalizeCjkStrongEmphasis(source, {
+      protectedRanges: collectCjkStrongEmphasisProtectedRanges(sourceTree, source),
+      boundarySuffix: ` ${CJK_STRONG_EMPHASIS_BOUNDARY_MARKER}`,
+    });
+  }
 
-  const file = await unified()
-    .use(remarkParse)
-    .use(remarkGfm, { singleTilde: false })
-    .use(remarkLobyCjkStrongEmphasisBoundaryCleanup)
-    .use(remarkLobyInlineExtensions)
-    .use(remarkRehype)
-    .use(rehypeStringify)
-    .process(normalizedSource);
-  return String(file);
+  return renderHtml(normalizedSource);
 }
 
 function renderInlineMarkdown(input: string): string {

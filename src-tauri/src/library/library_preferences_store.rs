@@ -10,9 +10,8 @@ fn preferences_path(root: &Path) -> PathBuf {
     root.join(".loby").join("preferences.json")
 }
 
-#[tauri::command]
-pub(crate) fn load_library_preferences(path: String) -> Result<serde_json::Value, String> {
-    let path = preferences_path(&PathBuf::from(path));
+fn load_library_preferences_at(root: &Path) -> Result<serde_json::Value, String> {
+    let path = preferences_path(root);
     if !path.exists() {
         return Ok(serde_json::Value::Null);
     }
@@ -24,15 +23,15 @@ pub(crate) fn load_library_preferences(path: String) -> Result<serde_json::Value
     serde_json::from_str(&raw).map_err(|error| error.to_string())
 }
 
-#[tauri::command]
-pub(crate) fn save_library_preferences(
-    path: String,
+fn save_library_preferences_at(
+    root: &Path,
     preferences: serde_json::Value,
 ) -> Result<String, String> {
-    let root = PathBuf::from(path);
-    let path = preferences_path(&root);
+    let path = preferences_path(root);
     if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent).map_err(|error| error.to_string())?;
+        if !parent.is_dir() {
+            fs::create_dir_all(parent).map_err(|error| error.to_string())?;
+        }
     }
     let payload = serde_json::to_string_pretty(&preferences).map_err(|error| error.to_string())?;
     if payload.len() > 512 * 1024 {
@@ -40,6 +39,25 @@ pub(crate) fn save_library_preferences(
     }
     write_if_changed(&path, payload)?;
     Ok(path.display().to_string())
+}
+
+#[tauri::command]
+pub(crate) async fn load_library_preferences(path: String) -> Result<serde_json::Value, String> {
+    tauri::async_runtime::spawn_blocking(move || load_library_preferences_at(&PathBuf::from(path)))
+        .await
+        .map_err(|error| error.to_string())?
+}
+
+#[tauri::command]
+pub(crate) async fn save_library_preferences(
+    path: String,
+    preferences: serde_json::Value,
+) -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        save_library_preferences_at(&PathBuf::from(path), preferences)
+    })
+    .await
+    .map_err(|error| error.to_string())?
 }
 
 #[cfg(test)]
@@ -56,21 +74,15 @@ mod tests {
             fs::remove_dir_all(&root).map_err(|error| error.to_string())?;
         }
 
-        assert_eq!(
-            load_library_preferences(root.display().to_string())?,
-            serde_json::Value::Null
-        );
+        assert_eq!(load_library_preferences_at(&root)?, serde_json::Value::Null);
         let preferences = serde_json::json!({
             "version": 1,
             "lastProjectId": "project-1",
             "goalCelebrationEnabled": false
         });
-        let saved_path = save_library_preferences(root.display().to_string(), preferences.clone())?;
+        let saved_path = save_library_preferences_at(&root, preferences.clone())?;
         assert!(saved_path.ends_with(".loby/preferences.json"));
-        assert_eq!(
-            load_library_preferences(root.display().to_string())?,
-            preferences
-        );
+        assert_eq!(load_library_preferences_at(&root)?, preferences);
 
         fs::remove_dir_all(&root).map_err(|error| error.to_string())?;
         Ok(())

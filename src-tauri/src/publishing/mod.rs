@@ -247,17 +247,21 @@ pub(crate) fn delete_publishing_secret(channel: String, account: String) -> Resu
 }
 
 #[tauri::command]
-pub(crate) fn load_publishing_targets(
+pub(crate) async fn load_publishing_targets(
     library_path: String,
 ) -> Result<target_store::PublishingTargetStore, String> {
-    target_store::load(library_path)
+    tauri::async_runtime::spawn_blocking(move || target_store::load(library_path))
+        .await
+        .map_err(|error| error.to_string())?
 }
 
 #[tauri::command]
-pub(crate) fn save_publishing_targets(
+pub(crate) async fn save_publishing_targets(
     store: target_store::PublishingTargetStore,
 ) -> Result<target_store::PublishingTargetStore, String> {
-    target_store::save(store)
+    tauri::async_runtime::spawn_blocking(move || target_store::save(store))
+        .await
+        .map_err(|error| error.to_string())?
 }
 
 #[tauri::command]
