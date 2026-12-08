@@ -6,8 +6,8 @@
  */
 import { LogOut, PanelLeftClose, PanelLeftOpen } from "lucide-react";
 import clsx from "clsx";
-import { AnimatePresence, motion, useIsPresent, useReducedMotion, type Transition } from "motion/react";
-import { useRef, useState, type Dispatch, type MouseEvent, type PointerEvent, type ReactNode, type Ref, type SetStateAction } from "react";
+import { useReducedMotion } from "motion/react";
+import { memo, useRef, useState, type Dispatch, type MouseEvent, type PointerEvent, type Ref, type SetStateAction } from "react";
 import { Button } from "@/components/ui/button";
 import type { ProjectGroup, ResolvedAppTheme, SidebarMode, WritingProject } from "@/shared/types";
 import type { ProjectFilter } from "@/features/library/model/projectModel";
@@ -19,12 +19,6 @@ import { ProjectDragPreview } from "@/features/library/components/ProjectDragPre
 import { WritingActivityPanel } from "@/features/writing-activity/components/WritingActivityPanel";
 import type { WritingCheckIn } from "@/shared/types";
 import { ProjectGoalProgress } from "@/features/writing-activity/components/ProjectGoalProgress";
-import {
-  LIBRARY_RAIL_SCENE_VARIANTS,
-  libraryRailMotionDirection,
-  libraryRailMotionTransition,
-  type LibraryRailMotionDirection,
-} from "@/features/library/model/libraryRailMotion";
 
 interface RailDragState {
   kind: RailDragKind;
@@ -43,32 +37,8 @@ interface RailPointerDragSession {
   active: boolean;
 }
 
-interface LibraryRailSceneProps {
-  children: ReactNode;
-  direction: LibraryRailMotionDirection;
-  mode: SidebarMode;
-  transition: Transition;
-}
-
-function LibraryRailScene({ children, direction, mode, transition }: LibraryRailSceneProps) {
-  const isPresent = useIsPresent();
-
-  return (
-    <motion.div
-      className="absolute inset-0 flex min-h-0 flex-col gap-[var(--panel-gap)]"
-      data-sidebar-mode={mode}
-      inert={!isPresent}
-      custom={direction}
-      variants={LIBRARY_RAIL_SCENE_VARIANTS}
-      initial="initial"
-      animate="animate"
-      exit="exit"
-      transition={transition}
-    >
-      {children}
-    </motion.div>
-  );
-}
+const MemoLibraryModeContent = memo(LibraryModeContent);
+const MemoProjectModeContent = memo(ProjectModeContent);
 
 interface LibraryRailProps {
   railRef?: Ref<HTMLElement>;
@@ -198,8 +168,8 @@ export function LibraryRail({
   const dragStateRef = useRef<RailDragState | null>(null);
   const pointerDragRef = useRef<RailPointerDragSession | null>(null);
   const suppressNextClickRef = useRef(false);
-  const sceneDirection = libraryRailMotionDirection(sidebarMode, prefersReducedMotion);
-  const sceneTransition = libraryRailMotionTransition(prefersReducedMotion);
+  const isLibraryMode = sidebarMode === "library";
+  const isProjectMode = sidebarMode === "project";
 
   function setRailDragState(nextDragState: RailDragState | null) {
     dragStateRef.current = nextDragState;
@@ -302,91 +272,101 @@ export function LibraryRail({
       onFocusCapture={onActivate}
     >
       <SidebarGlassPanel variant="library">
-        <div className="relative min-h-0 flex-1 overflow-hidden">
-          <AnimatePresence initial={false} custom={sceneDirection}>
-            <LibraryRailScene key={sidebarMode} mode={sidebarMode} direction={sceneDirection} transition={sceneTransition}>
-              <div
-                className="rail-toolbar library-local-toolbar"
-                onMouseDown={onWindowDragStart}
-                onDoubleClick={onWindowToolbarDoubleClick}
+        <div className="rail-toolbar library-local-toolbar" onMouseDown={onWindowDragStart} onDoubleClick={onWindowToolbarDoubleClick}>
+          <div className="rail-toolbar-actions">
+            {sidebarMode !== "library" && (
+              <Button
+                variant="ghost"
+                size="icon-sm"
+                data-sheet-drag-return-library
+                onClick={onBackToLibrary}
+                aria-label="返回项目列表"
+                title="返回项目列表"
               >
-                <div className="rail-toolbar-actions">
-                  {sidebarMode !== "library" && (
-                    <Button
-                      variant="ghost"
-                      size="icon-sm"
-                      data-sheet-drag-return-library
-                      onClick={onBackToLibrary}
-                      aria-label="返回项目列表"
-                      title="返回项目列表"
-                    >
-                      <LogOut className="size-3.5 [transform:scaleX(-1)]" />
-                    </Button>
-                  )}
-                  {sidebarMode === "library" && <WritingActivityPanel checkIns={writingCheckIns} projects={writingProjects} />}
-                  <Button
-                    variant="ghost"
-                    size="icon-sm"
-                    onClick={temporary ? onPin : onCollapse}
-                    aria-label={temporary ? "固定展开导航栏" : "折叠导航栏"}
-                    title={temporary ? "固定展开导航栏" : "折叠导航栏"}
-                  >
-                    {temporary ? <PanelLeftOpen className="size-3.5" /> : <PanelLeftClose className="size-3.5" />}
-                  </Button>
-                </div>
-              </div>
-
-              <div className="min-h-0 flex-1 overflow-hidden">
-                {sidebarMode === "library" ? (
-                  <LibraryModeContent
-                    active={active}
-                    projectFilter={projectFilter}
-                    projectsOpen={projectsOpen}
-                    notesOpen={notesOpen}
-                    filteredProjects={filteredProjects}
-                    notesGroups={notesGroups}
-                    activeNoteGroupId={activeNoteGroupId}
-                    developerGalleryPage={developerGalleryPage}
-                    onProjectFilterChange={onProjectFilterChange}
-                    onDeveloperGalleryPageChange={onDeveloperGalleryPageChange}
-                    onProjectsOpenChange={onProjectsOpenChange}
-                    onNotesOpenChange={onNotesOpenChange}
-                    onEnterProject={onEnterProject}
-                    onProjectContextMenu={onProjectContextMenu}
-                    onSelectNoteGroup={onSelectNoteGroup}
-                    onNoteGroupContextMenu={onNoteGroupContextMenu}
-                    onCreateProject={onCreateProject}
-                    onCreateNoteGroup={onCreateNoteGroup}
-                    onStartPointerDrag={startRailPointerDrag}
-                    onUpdatePointerDrag={updateRailPointerDrag}
-                    onFinishPointerDrag={finishRailPointerDrag}
-                    onCancelPointerDrag={cancelRailPointerDrag}
-                    onSuppressClickAfterDrag={suppressClickAfterDrag}
-                    railDropClass={railDropClass}
-                  />
-                ) : (
-                  <ProjectModeContent
-                    active={active}
-                    activeProject={activeProject}
-                    projectGroups={projectGroups}
-                    resolvedActiveGroupId={resolvedActiveGroupId}
-                    onEditProject={() => onEditProject(activeProject)}
-                    onCreateProjectGroup={onCreateProjectGroup}
-                    onPublishProject={onPublishProject}
-                    onSelectProjectGroup={onSelectProjectGroup}
-                    onProjectGroupContextMenu={onProjectGroupContextMenu}
-                    onStartPointerDrag={startRailPointerDrag}
-                    onUpdatePointerDrag={updateRailPointerDrag}
-                    onFinishPointerDrag={finishRailPointerDrag}
-                    onCancelPointerDrag={cancelRailPointerDrag}
-                    onSuppressClickAfterDrag={suppressClickAfterDrag}
-                    railDropClass={railDropClass}
-                  />
-                )}
-              </div>
-              {sidebarMode === "project" && <ProjectGoalProgress project={activeProject} />}
-            </LibraryRailScene>
-          </AnimatePresence>
+                <LogOut className="size-3.5 [transform:scaleX(-1)]" />
+              </Button>
+            )}
+            {sidebarMode === "library" && <WritingActivityPanel checkIns={writingCheckIns} projects={writingProjects} />}
+            <Button
+              variant="ghost"
+              size="icon-sm"
+              onClick={temporary ? onPin : onCollapse}
+              aria-label={temporary ? "固定展开导航栏" : "折叠导航栏"}
+              title={temporary ? "固定展开导航栏" : "折叠导航栏"}
+            >
+              {temporary ? <PanelLeftOpen className="size-3.5" /> : <PanelLeftClose className="size-3.5" />}
+            </Button>
+          </div>
+        </div>
+        <div className="relative min-h-0 flex-1 overflow-hidden">
+          <div
+            className="library-rail-scene absolute inset-0 flex min-h-0 flex-col gap-[var(--panel-gap)]"
+            data-sidebar-mode={isLibraryMode ? "library" : undefined}
+            data-scene-state={isLibraryMode ? "active" : "inactive"}
+            data-scene-role="library"
+            data-reduced-motion={prefersReducedMotion ? "true" : undefined}
+            aria-hidden={!isLibraryMode || undefined}
+            inert={!isLibraryMode}
+          >
+            <div className="min-h-0 flex-1 overflow-hidden">
+              <MemoLibraryModeContent
+                active={active}
+                projectFilter={projectFilter}
+                projectsOpen={projectsOpen}
+                notesOpen={notesOpen}
+                filteredProjects={filteredProjects}
+                notesGroups={notesGroups}
+                activeNoteGroupId={activeNoteGroupId}
+                developerGalleryPage={developerGalleryPage}
+                onProjectFilterChange={onProjectFilterChange}
+                onDeveloperGalleryPageChange={onDeveloperGalleryPageChange}
+                onProjectsOpenChange={onProjectsOpenChange}
+                onNotesOpenChange={onNotesOpenChange}
+                onEnterProject={onEnterProject}
+                onProjectContextMenu={onProjectContextMenu}
+                onSelectNoteGroup={onSelectNoteGroup}
+                onNoteGroupContextMenu={onNoteGroupContextMenu}
+                onCreateProject={onCreateProject}
+                onCreateNoteGroup={onCreateNoteGroup}
+                onStartPointerDrag={startRailPointerDrag}
+                onUpdatePointerDrag={updateRailPointerDrag}
+                onFinishPointerDrag={finishRailPointerDrag}
+                onCancelPointerDrag={cancelRailPointerDrag}
+                onSuppressClickAfterDrag={suppressClickAfterDrag}
+                railDropClass={railDropClass}
+              />
+            </div>
+          </div>
+          <div
+            className="library-rail-scene absolute inset-0 flex min-h-0 flex-col gap-[var(--panel-gap)]"
+            data-sidebar-mode={isProjectMode ? "project" : undefined}
+            data-scene-state={isProjectMode ? "active" : "inactive"}
+            data-scene-role="project"
+            data-reduced-motion={prefersReducedMotion ? "true" : undefined}
+            aria-hidden={!isProjectMode || undefined}
+            inert={!isProjectMode}
+          >
+            <div className="min-h-0 flex-1 overflow-hidden">
+              <MemoProjectModeContent
+                active={active}
+                activeProject={activeProject}
+                projectGroups={projectGroups}
+                resolvedActiveGroupId={resolvedActiveGroupId}
+                onEditProject={() => onEditProject(activeProject)}
+                onCreateProjectGroup={onCreateProjectGroup}
+                onPublishProject={onPublishProject}
+                onSelectProjectGroup={onSelectProjectGroup}
+                onProjectGroupContextMenu={onProjectGroupContextMenu}
+                onStartPointerDrag={startRailPointerDrag}
+                onUpdatePointerDrag={updateRailPointerDrag}
+                onFinishPointerDrag={finishRailPointerDrag}
+                onCancelPointerDrag={cancelRailPointerDrag}
+                onSuppressClickAfterDrag={suppressClickAfterDrag}
+                railDropClass={railDropClass}
+              />
+            </div>
+            {isProjectMode && <ProjectGoalProgress project={activeProject} />}
+          </div>
         </div>
         <LibraryRailFooter
           resolvedAppTheme={resolvedAppTheme}

@@ -4,7 +4,7 @@
  * [POS]: 编辑器 feature 的界面组合单元，连接 编辑器 状态与共享 UI，不持有跨功能应用状态
  * [PROTOCOL]: 变更时更新此头部，然后检查 AGENTS.md
  */
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import clsx from "clsx";
 import { Archive } from "lucide-react";
 import { Button } from "@/components/ui/button";
@@ -24,7 +24,10 @@ export function HistoryPanel({ project, activeSheet, onSaveVersion, onRestoreVer
   const versions = activeSheet.versions ?? [];
   const [compareVersionId, setCompareVersionId] = useState("");
   const comparedVersion = versions.find((version) => version.id === compareVersionId) ?? null;
-  const versionDiffLines = comparedVersion ? buildLineDiff(comparedVersion.body, activeSheet.body) : [];
+  const versionDiffLines = useMemo(
+    () => (comparedVersion ? buildLineDiff(comparedVersion.body, activeSheet.body) : []),
+    [comparedVersion, activeSheet.body],
+  );
   const recentExportHistory = project.exportHistory ?? [];
 
   useEffect(() => {

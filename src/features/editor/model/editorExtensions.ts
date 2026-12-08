@@ -26,7 +26,7 @@ function buildQuoteLineDecorations(view: EditorView) {
 
     for (let lineNumber = startLine; lineNumber <= endLine; lineNumber += 1) {
       const line = view.state.doc.line(lineNumber);
-      if (!/^>\s?/.test(line.text)) continue;
+      if (line.text.charCodeAt(0) !== 62) continue;
       decorations.push(Decoration.line({ class: "cm-quote-line" }).range(line.from));
     }
   }

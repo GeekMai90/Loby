@@ -84,9 +84,8 @@ pub(super) fn remove_run_checkpoint(library_path: &Path, request_id: &str) -> Re
     Ok(())
 }
 
-#[tauri::command]
-pub(crate) fn list_agent_run_checkpoints(path: String) -> Result<Vec<AgentRunCheckpoint>, String> {
-    let library_path = canonical_library_path(&path)?;
+fn list_agent_run_checkpoints_at(path: &str) -> Result<Vec<AgentRunCheckpoint>, String> {
+    let library_path = canonical_library_path(path)?;
     let directory = checkpoint_directory(&library_path);
     if !directory.exists() {
         return Ok(Vec::new());
@@ -102,10 +101,30 @@ pub(crate) fn list_agent_run_checkpoints(path: String) -> Result<Vec<AgentRunChe
     Ok(checkpoints)
 }
 
+fn dismiss_agent_run_checkpoint_at(path: &str, request_id: &str) -> Result<(), String> {
+    let library_path = canonical_library_path(path)?;
+    remove_run_checkpoint(&library_path, request_id)
+}
+
 #[tauri::command]
-pub(crate) fn dismiss_agent_run_checkpoint(path: String, request_id: String) -> Result<(), String> {
-    let library_path = canonical_library_path(&path)?;
-    remove_run_checkpoint(&library_path, &request_id)
+pub(crate) async fn list_agent_run_checkpoints(
+    path: String,
+) -> Result<Vec<AgentRunCheckpoint>, String> {
+    tauri::async_runtime::spawn_blocking(move || list_agent_run_checkpoints_at(&path))
+        .await
+        .map_err(|error| error.to_string())?
+}
+
+#[tauri::command]
+pub(crate) async fn dismiss_agent_run_checkpoint(
+    path: String,
+    request_id: String,
+) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        dismiss_agent_run_checkpoint_at(&path, &request_id)
+    })
+    .await
+    .map_err(|error| error.to_string())?
 }
 
 fn checkpoint_path(library_path: &Path, request_id: &str) -> PathBuf {
@@ -162,14 +181,11 @@ mod tests {
             tool_name: "create_skill",
             reason: "等待用户审批",
         })?;
-        let loaded = list_agent_run_checkpoints(library.path().display().to_string())?;
+        let loaded = list_agent_run_checkpoints_at(&library.path().display().to_string())?;
         assert_eq!(loaded.len(), 1);
         assert_eq!(loaded[0].conversation_id, "chat-1");
-        dismiss_agent_run_checkpoint(
-            library.path().display().to_string(),
-            "agent-123".to_string(),
-        )?;
-        assert!(list_agent_run_checkpoints(library.path().display().to_string())?.is_empty());
+        dismiss_agent_run_checkpoint_at(&library.path().display().to_string(), "agent-123")?;
+        assert!(list_agent_run_checkpoints_at(&library.path().display().to_string())?.is_empty());
         Ok(())
     }
 
@@ -200,7 +216,7 @@ mod tests {
             Some("agent-old"),
         )?;
 
-        let loaded = list_agent_run_checkpoints(library.path().display().to_string())?;
+        let loaded = list_agent_run_checkpoints_at(&library.path().display().to_string())?;
         assert_eq!(loaded.len(), 1);
         assert_eq!(loaded[0].request_id, "agent-new");
         assert_eq!(loaded[0].prompt, "新任务");

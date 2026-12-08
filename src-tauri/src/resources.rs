@@ -21,39 +21,43 @@ use std::path::{Path, PathBuf};
 const MAX_RESOURCE_TEXT_BYTES: usize = 60_000;
 
 #[tauri::command]
-pub(crate) fn list_project_resources(
+pub(crate) async fn list_project_resources(
     path: String,
     project_id: String,
     project_title: String,
 ) -> Result<Vec<ProjectResourceFile>, String> {
-    let root = PathBuf::from(path);
-    let project_dir = resolve_project_resource_dir(&root, &project_id, Some(&project_title));
-    ensure_project_resource_dirs(&project_dir)?;
-    let mut resources = Vec::new();
+    tauri::async_runtime::spawn_blocking(move || {
+        let root = PathBuf::from(path);
+        let project_dir = resolve_project_resource_dir(&root, &project_id, Some(&project_title));
+        ensure_project_resource_dirs(&project_dir)?;
+        let mut resources = Vec::new();
 
-    for (directory, kind) in [
-        ("assets", "asset"),
-        ("references", "reference"),
-        ("exports", "export"),
-    ] {
-        collect_resource_files(
-            &project_dir.join(directory),
-            &project_dir,
-            kind,
-            &mut resources,
-        )?;
-    }
-    if project_dir != root {
-        collect_resource_files(
-            &root.join("assets").join("images"),
-            &root,
-            "asset",
-            &mut resources,
-        )?;
-    }
+        for (directory, kind) in [
+            ("assets", "asset"),
+            ("references", "reference"),
+            ("exports", "export"),
+        ] {
+            collect_resource_files(
+                &project_dir.join(directory),
+                &project_dir,
+                kind,
+                &mut resources,
+            )?;
+        }
+        if project_dir != root {
+            collect_resource_files(
+                &root.join("assets").join("images"),
+                &root,
+                "asset",
+                &mut resources,
+            )?;
+        }
 
-    resources.sort_by(|a, b| a.kind.cmp(&b.kind).then_with(|| a.name.cmp(&b.name)));
-    Ok(resources)
+        resources.sort_by(|a, b| a.kind.cmp(&b.kind).then_with(|| a.name.cmp(&b.name)));
+        Ok(resources)
+    })
+    .await
+    .map_err(|error| error.to_string())?
 }
 
 #[tauri::command]

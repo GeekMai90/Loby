@@ -11,6 +11,7 @@ const VALIDATION_TIMEOUT: Duration = Duration::from_secs(20);
 const OPENAI_MODELS_URL: &str = "https://api.openai.com/v1/models";
 const ANTHROPIC_MODELS_URL: &str = "https://api.anthropic.com/v1/models";
 const CHATGPT_MODELS_URL: &str = "https://chatgpt.com/backend-api/codex/models";
+const CODEX_MODELS_CLIENT_VERSION: &str = "0.999.0";
 const QWEN_MODELS_URL: &str = "https://dashscope.aliyuncs.com/compatible-mode/v1/models";
 const MINIMAX_MODELS_URL: &str = "https://api.minimaxi.com/v1/models";
 const DEEPSEEK_MODELS_URL: &str = "https://api.deepseek.com/models";
@@ -28,7 +29,7 @@ pub(crate) async fn validate_agent_connection(
             let access = chatgpt_auth::access().await?;
             let request = client
                 .get(CHATGPT_MODELS_URL)
-                .query(&[("client_version", env!("CARGO_PKG_VERSION"))])
+                .query(&[("client_version", CODEX_MODELS_CLIENT_VERSION)])
                 .bearer_auth(access.token)
                 .header("ChatGPT-Account-Id", access.account_id)
                 .header("originator", "loby");

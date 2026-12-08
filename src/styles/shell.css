@@ -247,7 +247,6 @@ body:has(.windows-app-frame) .dialog-viewport-inset {
   flex: 1 1 auto;
   min-height: 0;
   background: var(--background);
-  transition: grid-template-columns 260ms cubic-bezier(0.22, 1, 0.36, 1);
 }
 
 .app-shell.hide-library-rail {
@@ -276,7 +275,6 @@ body:has(.windows-app-frame) .dialog-viewport-inset {
   overflow: hidden;
   background: var(--background);
   contain: layout paint;
-  transition: grid-template-columns 260ms cubic-bezier(0.22, 1, 0.36, 1);
 }
 
 .app-shell.library-rail-peek-capable .left-workspace {
@@ -295,24 +293,25 @@ body:has(.windows-app-frame) .dialog-viewport-inset {
   min-height: 0;
   overflow: hidden;
   opacity: 1;
-  transform: translateX(0);
+  transform: translate3d(0, 0, 0);
+  backface-visibility: hidden;
   visibility: visible;
   transition:
-    opacity 260ms cubic-bezier(0.22, 1, 0.36, 1),
-    transform 260ms cubic-bezier(0.22, 1, 0.36, 1),
+    opacity 200ms cubic-bezier(0.22, 1, 0.36, 1),
+    transform 200ms cubic-bezier(0.22, 1, 0.36, 1),
     visibility 0s linear;
   will-change: opacity, transform;
 }
 
 .app-shell.hide-sheet-rail .sheet-rail-slot {
   opacity: 0;
-  transform: translateX(-12px);
+  transform: translate3d(-12px, 0, 0);
   visibility: hidden;
   pointer-events: none;
   transition:
-    opacity 260ms cubic-bezier(0.22, 1, 0.36, 1),
-    transform 260ms cubic-bezier(0.22, 1, 0.36, 1),
-    visibility 0s linear 260ms;
+    opacity 160ms cubic-bezier(0.22, 1, 0.36, 1),
+    transform 160ms cubic-bezier(0.22, 1, 0.36, 1),
+    visibility 0s linear 160ms;
 }
 
 .sheet-rail-slot > .sheet-rail {
@@ -497,6 +496,7 @@ body:has(.windows-app-frame) .dialog-viewport-inset {
   padding: 0;
   background: var(--background);
   box-shadow: none;
+  contain: layout paint;
 }
 
 .empty-window-toolbar,

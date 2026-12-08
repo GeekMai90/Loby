@@ -159,10 +159,14 @@ pub(crate) struct CropSelection {
 }
 
 #[tauri::command]
-pub(crate) fn get_unsplash_settings() -> Result<UnsplashSettings, String> {
-    Ok(UnsplashSettings {
-        configured: has_secret(UNSPLASH_CREDENTIAL_OWNER)?,
+pub(crate) async fn get_unsplash_settings() -> Result<UnsplashSettings, String> {
+    tauri::async_runtime::spawn_blocking(|| {
+        Ok(UnsplashSettings {
+            configured: has_secret(UNSPLASH_CREDENTIAL_OWNER)?,
+        })
     })
+    .await
+    .map_err(|error| error.to_string())?
 }
 
 #[tauri::command]

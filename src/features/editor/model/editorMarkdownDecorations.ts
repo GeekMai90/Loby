@@ -337,6 +337,9 @@ function isMarkerNode(constructName: string, childName: string): boolean {
   return constructName.startsWith("ATXHeading") && childName === "HeaderMark";
 }
 
+const FOOTNOTE_DEFINITION_PATTERN = /^[\t ]{0,3}\[\^([^\]\n]+)\]:[\t ]*/;
+const HIGHLIGHT_PATTERN = /==(?!=)([^\n]+?)(?<!\\)==(?![=])/g;
+
 function collectCustomConstructs(
   state: EditorState,
   tree: ReturnType<typeof syntaxTree>,
@@ -345,9 +348,6 @@ function collectCustomConstructs(
   seen: Set<string>,
 ) {
   const visitedLines = new Set<number>();
-  const patterns = [
-    { expression: /==(?!=)([^\n]+?)(?<!\\)==(?![=])/g, markerLength: 2, className: "cm-highlight-rendered", kind: "Highlight" },
-  ];
 
   for (const range of ranges) {
     const startLine = state.doc.lineAt(range.from).number;
@@ -357,39 +357,42 @@ function collectCustomConstructs(
       if (visitedLines.has(lineNumber)) continue;
       visitedLines.add(lineNumber);
       const line = state.doc.line(lineNumber);
+      const text = line.text;
 
-      const footnoteDefinition = line.text.match(/^[\t ]{0,3}\[\^([^\]\n]+)\]:[\t ]*/);
-      if (footnoteDefinition) {
-        const markerTo = line.from + footnoteDefinition[0].length;
-        const key = `FootnoteDefinition:${line.from}:${line.to}`;
-        if (!seen.has(key)) {
-          seen.add(key);
-          constructs.push({
-            kind: "FootnoteDefinition",
-            from: line.from,
-            to: line.to,
-            contentFrom: markerTo,
-            contentTo: line.to,
-            markers: [{ from: line.from, to: markerTo }],
-            label: footnoteDefinition[1],
-            className: "cm-footnote-definition-content",
-          });
+      if (text.includes("[^")) {
+        const footnoteDefinition = text.match(FOOTNOTE_DEFINITION_PATTERN);
+        if (footnoteDefinition) {
+          const markerTo = line.from + footnoteDefinition[0].length;
+          const key = `FootnoteDefinition:${line.from}:${line.to}`;
+          if (!seen.has(key)) {
+            seen.add(key);
+            constructs.push({
+              kind: "FootnoteDefinition",
+              from: line.from,
+              to: line.to,
+              contentFrom: markerTo,
+              contentTo: line.to,
+              markers: [{ from: line.from, to: markerTo }],
+              label: footnoteDefinition[1],
+              className: "cm-footnote-definition-content",
+            });
+          }
         }
       }
 
-      for (const pattern of patterns) {
-        for (const match of line.text.matchAll(pattern.expression)) {
-          const markerLength = pattern.markerLength;
+      if (text.includes("==")) {
+        for (const match of text.matchAll(HIGHLIGHT_PATTERN)) {
+          const markerLength = 2;
           const from = line.from + match.index;
           const to = from + match[0].length;
           const contentFrom = from + markerLength;
           const contentTo = to - markerLength;
-          const key = `${pattern.className}:${from}:${to}`;
-          if (seen.has(key) || isEscaped(line.text, match.index) || isInsideExcludedSyntax(tree, contentFrom)) continue;
+          const key = `cm-highlight-rendered:${from}:${to}`;
+          if (seen.has(key) || isEscaped(text, match.index) || isInsideExcludedSyntax(tree, contentFrom)) continue;
 
           seen.add(key);
           constructs.push({
-            kind: pattern.kind,
+            kind: "Highlight",
             from,
             to,
             contentFrom,
@@ -398,7 +401,7 @@ function collectCustomConstructs(
               { from, to: contentFrom },
               { from: contentTo, to },
             ],
-            className: pattern.className,
+            className: "cm-highlight-rendered",
           });
         }
       }
@@ -741,13 +744,20 @@ const horizontalRuleSourceInteraction = EditorView.domEventHandlers({
 
 function buildMarkdownTableDecorations(state: EditorState): DecorationSet {
   const decorations: Range<Decoration>[] = [];
+  const tree = syntaxTree(state);
 
-  for (const construct of collectMarkdownSyntaxConstructs(state)) {
-    if (construct.kind !== "Table" || !construct.table || isMarkdownSyntaxConstructActive(state, construct)) continue;
-    decorations.push(
-      Decoration.replace({ block: true, widget: new MarkdownTableWidget(construct.table) }).range(construct.from, construct.to),
-    );
-  }
+  tree.iterate({
+    enter(reference) {
+      if (reference.name !== "Table") return;
+      const construct = createStandardConstruct(state, "Table", reference.node);
+      if (construct?.table && !isMarkdownSyntaxConstructActive(state, construct)) {
+        decorations.push(
+          Decoration.replace({ block: true, widget: new MarkdownTableWidget(construct.table) }).range(construct.from, construct.to),
+        );
+      }
+      return false;
+    },
+  });
 
   return Decoration.set(decorations, true);
 }

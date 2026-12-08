@@ -115,23 +115,41 @@ fn scan_markdown_import_blocking(
         ));
     }
 
+    let mut vault_cache = HashMap::<PathBuf, Option<PathBuf>>::new();
+    let mut attachment_cache = HashMap::<PathBuf, Option<PathBuf>>::new();
     for source in &mut sources {
-        source.vault_root = find_obsidian_vault(&source.path);
+        let parent_dir = source
+            .path
+            .parent()
+            .map(Path::to_path_buf)
+            .unwrap_or_default();
+        let vault_root = vault_cache
+            .entry(parent_dir)
+            .or_insert_with(|| find_obsidian_vault(&source.path))
+            .clone();
+        source.vault_root = vault_root;
         source.attachment_root = explicit_attachment_root.clone().or_else(|| {
-            source
-                .vault_root
-                .as_deref()
-                .and_then(read_obsidian_attachment_root)
+            let vault = source.vault_root.as_ref()?;
+            attachment_cache
+                .entry(vault.clone())
+                .or_insert_with(|| read_obsidian_attachment_root(vault))
+                .clone()
         });
     }
 
-    let mut attachment_indexes = HashMap::<PathBuf, HashMap<String, Vec<PathBuf>>>::new();
-    for root in sources
+    let detected_vault_roots = sources
+        .iter()
+        .filter_map(|source| source.vault_root.clone())
+        .collect::<Vec<_>>();
+    let detected_attachment_roots = sources
         .iter()
         .filter_map(|source| source.attachment_root.clone())
-    {
-        if !attachment_indexes.contains_key(&root) {
-            attachment_indexes.insert(root.clone(), build_filename_index(&root)?);
+        .collect::<Vec<_>>();
+
+    let mut attachment_indexes = HashMap::<PathBuf, HashMap<String, Vec<PathBuf>>>::new();
+    for root in &detected_attachment_roots {
+        if !attachment_indexes.contains_key(root) {
+            attachment_indexes.insert(root.clone(), build_filename_index(root)?);
         }
     }
 
@@ -195,10 +213,6 @@ fn scan_markdown_import_blocking(
         });
     }
 
-    let detected_vault_roots = documents
-        .iter()
-        .filter_map(|document| find_obsidian_vault(Path::new(&document.path)))
-        .collect::<Vec<_>>();
     let source_type = if detected_vault_roots.is_empty() {
         "markdown"
     } else {
@@ -206,13 +220,7 @@ fn scan_markdown_import_blocking(
     }
     .to_string();
     let vault_roots = sources_common_path(detected_vault_roots.into_iter());
-    let attachment_roots = sources_common_path(documents.iter().filter_map(|document| {
-        explicit_attachment_root.clone().or_else(|| {
-            find_obsidian_vault(Path::new(&document.path))
-                .as_deref()
-                .and_then(read_obsidian_attachment_root)
-        })
-    }));
+    let attachment_roots = sources_common_path(detected_attachment_roots.into_iter());
     Ok(MarkdownImportScan {
         source_paths,
         source_type,

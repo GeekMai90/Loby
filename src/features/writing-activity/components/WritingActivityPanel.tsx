@@ -50,48 +50,6 @@ const RECENT_CALENDAR_WIDTH = RECENT_WEEK_COUNT * (RECENT_BLOCK_SIZE + RECENT_BL
 export function WritingActivityPanel({ checkIns, projects }: WritingActivityPanelProps) {
   const [popoverOpen, setPopoverOpen] = useState(false);
   const [dialogOpen, setDialogOpen] = useState(false);
-  const [projectId, setProjectId] = useState("all");
-  const [selectedDate, setSelectedDate] = useState("");
-  const detailsVisible = popoverOpen || dialogOpen;
-  const userProjects = useMemo(
-    () => (detailsVisible ? projects.filter((project) => !["inbox-root", "notes-root", "loby-guide"].includes(project.id)) : []),
-    [detailsVisible, projects],
-  );
-  const projectInformation = useMemo(
-    () => (dialogOpen ? userProjects.map((project) => ({ project, information: getProjectInformation(project) })) : []),
-    [dialogOpen, userProjects],
-  );
-  const allDates = useMemo(() => writingDates(checkIns), [checkIns]);
-  const streaks = useMemo(() => writingStreaks(allDates), [allDates]);
-  const recentData = useMemo(() => {
-    const today = new Date();
-    return calendarData(checkIns, recentCalendarStart(today, RECENT_WEEK_COUNT), today);
-  }, [checkIns]);
-  const filteredCheckIns = useMemo(
-    () => checkIns.filter((item) => projectId === "all" || item.projectId === projectId),
-    [checkIns, projectId],
-  );
-  const filteredDates = useMemo(() => writingDates(filteredCheckIns), [filteredCheckIns]);
-  const filteredStreaks = useMemo(() => writingStreaks(filteredDates), [filteredDates]);
-  const fullData = useMemo(() => calendarData(filteredCheckIns, addLocalDays(new Date(), -364), new Date()), [filteredCheckIns]);
-  const monthPrefix = formatDateKey(new Date()).slice(0, 7);
-  const monthDays = filteredDates.filter((date) => date.startsWith(monthPrefix)).length;
-  const selectedCheckIns = filteredCheckIns.filter((item) => item.date === selectedDate);
-  const articleCount = userProjects.reduce(
-    (total, project) => total + project.sheets.reduce((count, sheet) => count + (sheet.archivedAt ? 0 : 1), 0),
-    0,
-  );
-  const filteredProjectInformation = projectInformation.reduce(
-    (total, project) => {
-      if (projectId !== "all" && project.project.id !== projectId) return total;
-      return {
-        articleCount: total.articleCount + project.information.articleCount,
-        totalWords: total.totalWords + project.information.totalWords,
-      };
-    },
-    { articleCount: 0, totalWords: 0 },
-  );
-  const recentMonths = calendarMonthSegments(recentData);
 
   return (
     <>
@@ -102,144 +60,230 @@ export function WritingActivityPanel({ checkIns, projects }: WritingActivityPane
           </Button>
         </PopoverTrigger>
         <PopoverContent align="start" variant="solid" className="w-[360px] rounded-[var(--menu-radius)] p-4 text-[var(--menu-foreground)]">
-          <div className="grid grid-cols-3 gap-3">
-            <SummaryMetric
-              label="全部文档"
-              value={articleCount}
-              interactive
-              onClick={() => {
-                setPopoverOpen(false);
-                setDialogOpen(true);
-              }}
-            />
-            <SummaryMetric label="累计天数" value={allDates.length} />
-            <SummaryMetric label="连续天数" value={streaks.current} />
-          </div>
-
-          <div className="mt-5 flex justify-center pb-1">
-            <div className="shrink-0 px-px" style={{ width: RECENT_CALENDAR_WIDTH + 2 }}>
-              <Suspense fallback={<div className="h-[112px]" aria-hidden />}>
-                <ActivityCalendar
-                  className="writing-activity-recent-calendar"
-                  data={recentData}
-                  blockSize={RECENT_BLOCK_SIZE}
-                  blockMargin={RECENT_BLOCK_MARGIN}
-                  blockRadius={4}
-                  fontSize={10}
-                  maxLevel={3}
-                  theme={CALENDAR_THEME}
-                  labels={CALENDAR_LABELS}
-                  showColorLegend={false}
-                  showMonthLabels={false}
-                  showTotalCount={false}
-                  weekStart={1}
-                  renderBlock={(block, activity) =>
-                    cloneElement(block, {
-                      title: `${activity.date} ${activityLevelLabel(activity.level)}`,
-                      "aria-label": `${activity.date} ${activityLevelLabel(activity.level)}`,
-                    })
-                  }
-                />
-              </Suspense>
-              <div
-                className="mt-2 grid text-center text-[11px] leading-4 text-muted-foreground"
-                style={{ gridTemplateColumns: `repeat(${RECENT_WEEK_COUNT}, minmax(0, 1fr))` }}
-                aria-label="热力图月份"
-              >
-                {recentMonths.map((month) => (
-                  <span key={month.key} style={{ gridColumn: `${month.start + 1} / span ${month.span}` }}>
-                    {month.label}
-                  </span>
-                ))}
-              </div>
-            </div>
-          </div>
+          <WritingActivityPopoverBody
+            checkIns={checkIns}
+            projects={projects}
+            onOpenFullDialog={() => {
+              setPopoverOpen(false);
+              setDialogOpen(true);
+            }}
+          />
         </PopoverContent>
       </Popover>
 
       <Dialog open={dialogOpen} onOpenChange={setDialogOpen}>
         <DialogContent className="w-[min(920px,calc(100vw-48px))] max-w-[min(920px,calc(100vw-48px))] gap-5 p-6 sm:max-w-[min(920px,calc(100vw-48px))]">
-          <DialogHeader>
-            <DialogTitle>写作热力图</DialogTitle>
-          </DialogHeader>
+          <WritingActivityDialogBody checkIns={checkIns} projects={projects} />
+        </DialogContent>
+      </Dialog>
+    </>
+  );
+}
 
-          <div className="grid grid-cols-3 gap-3">
-            <Metric label="当前文章数" value={`${filteredProjectInformation.articleCount.toLocaleString("zh-CN")} 篇`} />
-            <Metric label="累计字数" value={`${filteredProjectInformation.totalWords.toLocaleString("zh-CN")} 字`} />
-            <Metric label="累计写作" value={`${filteredDates.length.toLocaleString("zh-CN")} 天`} />
-            <Metric label="当前连续" value={`${filteredStreaks.current} 天`} />
-            <Metric label="最长连续" value={`${filteredStreaks.longest} 天`} />
-            <Metric label="本月写作" value={`${monthDays} 天`} />
-          </div>
+function WritingActivityPopoverBody({
+  checkIns,
+  projects,
+  onOpenFullDialog,
+}: {
+  checkIns: WritingCheckIn[];
+  projects: WritingProject[];
+  onOpenFullDialog: () => void;
+}) {
+  const userProjects = useMemo(
+    () => projects.filter((project) => !["inbox-root", "notes-root", "loby-guide"].includes(project.id)),
+    [projects],
+  );
+  const allDates = useMemo(() => writingDates(checkIns), [checkIns]);
+  const streaks = useMemo(() => writingStreaks(allDates), [allDates]);
+  const recentData = useMemo(() => {
+    const today = new Date();
+    return calendarData(checkIns, recentCalendarStart(today, RECENT_WEEK_COUNT), today);
+  }, [checkIns]);
+  const articleCount = useMemo(
+    () =>
+      userProjects.reduce((total, project) => total + project.sheets.reduce((count, sheet) => count + (sheet.archivedAt ? 0 : 1), 0), 0),
+    [userProjects],
+  );
+  const recentMonths = useMemo(() => calendarMonthSegments(recentData), [recentData]);
 
-          <div className="flex items-center justify-between gap-3">
-            <p className="text-sm font-medium">过去一年</p>
-            <Select
-              value={projectId}
-              onValueChange={(value) => {
-                setProjectId(value);
-                setSelectedDate("");
-              }}
-            >
-              <SelectTrigger>
-                <SelectValue />
-              </SelectTrigger>
-              <SelectContent>
-                <SelectItem value="all">全部项目</SelectItem>
-                {userProjects.map((project) => (
-                  <SelectItem key={project.id} value={project.id}>
-                    {project.title}
-                  </SelectItem>
-                ))}
-              </SelectContent>
-            </Select>
-          </div>
+  return (
+    <>
+      <div className="grid grid-cols-3 gap-3">
+        <SummaryMetric label="全部文档" value={articleCount} interactive onClick={onOpenFullDialog} />
+        <SummaryMetric label="累计天数" value={allDates.length} />
+        <SummaryMetric label="连续天数" value={streaks.current} />
+      </div>
 
-          <div className="overflow-x-auto rounded-xl border border-border bg-card p-4">
-            <Suspense fallback={<div className="h-[148px]" aria-hidden />}>
+      <div className="mt-5 flex justify-center pb-1">
+        <div className="shrink-0 px-px" style={{ width: RECENT_CALENDAR_WIDTH + 2 }}>
+          <Suspense fallback={<div className="h-[112px]" aria-hidden />}>
+            {recentData.length > 0 ? (
               <ActivityCalendar
-                data={fullData}
-                blockSize={12}
-                blockMargin={3}
-                blockRadius={3}
-                fontSize={11}
+                className="writing-activity-recent-calendar"
+                data={recentData}
+                blockSize={RECENT_BLOCK_SIZE}
+                blockMargin={RECENT_BLOCK_MARGIN}
+                blockRadius={4}
+                fontSize={10}
                 maxLevel={3}
                 theme={CALENDAR_THEME}
                 labels={CALENDAR_LABELS}
                 showColorLegend={false}
-                showWeekdayLabels={["mon", "wed", "fri"]}
+                showMonthLabels={false}
+                showTotalCount={false}
                 weekStart={1}
                 renderBlock={(block, activity) =>
                   cloneElement(block, {
-                    onClick: activity.count > 0 ? () => setSelectedDate(activity.date) : undefined,
-                    className: activity.count > 0 ? "cursor-pointer" : undefined,
                     title: `${activity.date} ${activityLevelLabel(activity.level)}`,
                     "aria-label": `${activity.date} ${activityLevelLabel(activity.level)}`,
                   })
                 }
               />
-            </Suspense>
+            ) : (
+              <div className="h-[112px]" aria-hidden />
+            )}
+          </Suspense>
+          <div
+            className="mt-2 grid text-center text-[11px] leading-4 text-muted-foreground"
+            style={{ gridTemplateColumns: `repeat(${RECENT_WEEK_COUNT}, minmax(0, 1fr))` }}
+            aria-label="热力图月份"
+          >
+            {recentMonths.map((month) => (
+              <span key={month.key} style={{ gridColumn: `${month.start + 1} / span ${month.span}` }}>
+                {month.label}
+              </span>
+            ))}
           </div>
+        </div>
+      </div>
+    </>
+  );
+}
 
-          {selectedDate && (
-            <div className="rounded-xl border border-border bg-muted/35 p-4">
-              <p className="text-sm font-semibold">{selectedDate} 的写作</p>
-              {selectedCheckIns.length > 0 ? (
-                <ul className="mt-2 space-y-1.5 text-sm">
-                  {selectedCheckIns.map((item) => (
-                    <li key={`${item.date}:${item.sheetId}`} className="flex items-center justify-between gap-3">
-                      <span className="truncate">{item.sheetTitle}</span>
-                      <span className="shrink-0 text-xs text-muted-foreground">{item.projectTitle}</span>
-                    </li>
-                  ))}
-                </ul>
-              ) : (
-                <p className="mt-2 text-sm text-muted-foreground">这一天没有写作记录。</p>
-              )}
-            </div>
+function WritingActivityDialogBody({ checkIns, projects }: { checkIns: WritingCheckIn[]; projects: WritingProject[] }) {
+  const [projectId, setProjectId] = useState("all");
+  const [selectedDate, setSelectedDate] = useState("");
+  const userProjects = useMemo(
+    () => projects.filter((project) => !["inbox-root", "notes-root", "loby-guide"].includes(project.id)),
+    [projects],
+  );
+  const projectInformation = useMemo(
+    () => userProjects.map((project) => ({ project, information: getProjectInformation(project) })),
+    [userProjects],
+  );
+  const filteredCheckIns = useMemo(
+    () => checkIns.filter((item) => projectId === "all" || item.projectId === projectId),
+    [checkIns, projectId],
+  );
+  const filteredDates = useMemo(() => writingDates(filteredCheckIns), [filteredCheckIns]);
+  const filteredStreaks = useMemo(() => writingStreaks(filteredDates), [filteredDates]);
+  const fullData = useMemo(() => calendarData(filteredCheckIns, addLocalDays(new Date(), -364), new Date()), [filteredCheckIns]);
+  const monthPrefix = formatDateKey(new Date()).slice(0, 7);
+  const monthDays = useMemo(() => filteredDates.filter((date) => date.startsWith(monthPrefix)).length, [filteredDates, monthPrefix]);
+  const selectedCheckIns = useMemo(
+    () => (selectedDate ? filteredCheckIns.filter((item) => item.date === selectedDate) : []),
+    [filteredCheckIns, selectedDate],
+  );
+  const filteredProjectInformation = useMemo(
+    () =>
+      projectInformation.reduce(
+        (total, project) => {
+          if (projectId !== "all" && project.project.id !== projectId) return total;
+          return {
+            articleCount: total.articleCount + project.information.articleCount,
+            totalWords: total.totalWords + project.information.totalWords,
+          };
+        },
+        { articleCount: 0, totalWords: 0 },
+      ),
+    [projectInformation, projectId],
+  );
+
+  return (
+    <>
+      <DialogHeader>
+        <DialogTitle>写作热力图</DialogTitle>
+      </DialogHeader>
+
+      <div className="grid grid-cols-3 gap-3">
+        <Metric label="当前文章数" value={`${filteredProjectInformation.articleCount.toLocaleString("zh-CN")} 篇`} />
+        <Metric label="累计字数" value={`${filteredProjectInformation.totalWords.toLocaleString("zh-CN")} 字`} />
+        <Metric label="累计写作" value={`${filteredDates.length.toLocaleString("zh-CN")} 天`} />
+        <Metric label="当前连续" value={`${filteredStreaks.current} 天`} />
+        <Metric label="最长连续" value={`${filteredStreaks.longest} 天`} />
+        <Metric label="本月写作" value={`${monthDays} 天`} />
+      </div>
+
+      <div className="flex items-center justify-between gap-3">
+        <p className="text-sm font-medium">过去一年</p>
+        <Select
+          value={projectId}
+          onValueChange={(value) => {
+            setProjectId(value);
+            setSelectedDate("");
+          }}
+        >
+          <SelectTrigger>
+            <SelectValue />
+          </SelectTrigger>
+          <SelectContent>
+            <SelectItem value="all">全部项目</SelectItem>
+            {userProjects.map((project) => (
+              <SelectItem key={project.id} value={project.id}>
+                {project.title}
+              </SelectItem>
+            ))}
+          </SelectContent>
+        </Select>
+      </div>
+
+      <div className="overflow-x-auto rounded-xl border border-border bg-card p-4">
+        <Suspense fallback={<div className="h-[148px]" aria-hidden />}>
+          {fullData.length > 0 ? (
+            <ActivityCalendar
+              data={fullData}
+              blockSize={12}
+              blockMargin={3}
+              blockRadius={3}
+              fontSize={11}
+              maxLevel={3}
+              theme={CALENDAR_THEME}
+              labels={CALENDAR_LABELS}
+              showColorLegend={false}
+              showWeekdayLabels={["mon", "wed", "fri"]}
+              weekStart={1}
+              renderBlock={(block, activity) =>
+                cloneElement(block, {
+                  onClick: activity.count > 0 ? () => setSelectedDate(activity.date) : undefined,
+                  className: activity.count > 0 ? "cursor-pointer" : undefined,
+                  title: `${activity.date} ${activityLevelLabel(activity.level)}`,
+                  "aria-label": `${activity.date} ${activityLevelLabel(activity.level)}`,
+                })
+              }
+            />
+          ) : (
+            <div className="h-[148px]" aria-hidden />
           )}
-        </DialogContent>
-      </Dialog>
+        </Suspense>
+      </div>
+
+      {selectedDate && (
+        <div className="rounded-xl border border-border bg-muted/35 p-4">
+          <p className="text-sm font-semibold">{selectedDate} 的写作</p>
+          {selectedCheckIns.length > 0 ? (
+            <ul className="mt-2 space-y-1.5 text-sm">
+              {selectedCheckIns.map((item) => (
+                <li key={`${item.date}:${item.sheetId}`} className="flex items-center justify-between gap-3">
+                  <span className="truncate">{item.sheetTitle}</span>
+                  <span className="shrink-0 text-xs text-muted-foreground">{item.projectTitle}</span>
+                </li>
+              ))}
+            </ul>
+          ) : (
+            <p className="mt-2 text-sm text-muted-foreground">这一天没有写作记录。</p>
+          )}
+        </div>
+      )}
     </>
   );
 }
@@ -316,14 +360,24 @@ function calendarMonthSegments(data: Activity[]): CalendarMonthSegment[] {
 }
 
 function calendarData(checkIns: WritingCheckIn[], start: Date, end: Date): Activity[] {
+  const byDate = new Map<string, WritingCheckIn[]>();
+  for (const item of checkIns) {
+    const list = byDate.get(item.date);
+    if (list) list.push(item);
+    else byDate.set(item.date, [item]);
+  }
   const data: Activity[] = [];
   const cursor = startOfLocalDay(start);
   const last = startOfLocalDay(end);
   while (cursor <= last) {
     const date = formatDateKey(cursor);
-    const dateCheckIns = checkIns.filter((item) => item.date === date);
-    const count = new Set(dateCheckIns.map((item) => item.sheetId)).size;
-    data.push({ date, count, level: writingActivityLevel(dateCheckIns, date) });
+    const dateCheckIns = byDate.get(date);
+    if (!dateCheckIns || dateCheckIns.length === 0) {
+      data.push({ date, count: 0, level: 0 });
+    } else {
+      const count = new Set(dateCheckIns.map((item) => item.sheetId)).size;
+      data.push({ date, count, level: writingActivityLevel(dateCheckIns, date) });
+    }
     cursor.setDate(cursor.getDate() + 1);
   }
   return data;

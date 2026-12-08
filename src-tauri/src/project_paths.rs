@@ -4,19 +4,31 @@
 //! [PROTOCOL]: 变更时更新此头部，然后检查 AGENTS.md
 use crate::library::{INBOX_PROJECT_ID, NOTES_PROJECT_ID};
 use crate::markdown::safe_visible_path_segment;
+use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::{Mutex, OnceLock};
+
+fn project_dir_cache() -> &'static Mutex<HashMap<(PathBuf, String), PathBuf>> {
+    static CACHE: OnceLock<Mutex<HashMap<(PathBuf, String), PathBuf>>> = OnceLock::new();
+    CACHE.get_or_init(|| Mutex::new(HashMap::new()))
+}
 
 pub(crate) fn ensure_project_resource_dirs(project_dir: &Path) -> Result<(), String> {
     for directory in ["assets", "references", "exports"] {
-        fs::create_dir_all(project_dir.join(directory)).map_err(|error| error.to_string())?;
+        let dir = project_dir.join(directory);
+        if !dir.is_dir() {
+            fs::create_dir_all(&dir).map_err(|error| error.to_string())?;
+        }
     }
     Ok(())
 }
 
 pub(crate) fn ensure_library_image_dir(root: &Path) -> Result<PathBuf, String> {
     let image_dir = root.join("assets").join("images");
-    fs::create_dir_all(&image_dir).map_err(|error| error.to_string())?;
+    if !image_dir.is_dir() {
+        fs::create_dir_all(&image_dir).map_err(|error| error.to_string())?;
+    }
     Ok(image_dir)
 }
 
@@ -25,17 +37,45 @@ pub(crate) fn resolve_project_content_dir(
     project_id: &str,
     project_title: Option<&str>,
 ) -> PathBuf {
+    let cache_key = (root.to_path_buf(), project_id.to_string());
+    if let Ok(cache) = project_dir_cache().lock() {
+        if let Some(cached_dir) = cache.get(&cache_key) {
+            if cached_dir.is_dir()
+                && read_project_id_from_toml(cached_dir).as_deref() == Some(project_id)
+            {
+                return cached_dir.clone();
+            }
+        }
+    }
+
     let projects_root = root.join("projects");
+    let mut found: Option<PathBuf> = None;
+    let mut discovered: Vec<(String, PathBuf)> = Vec::new();
     if let Ok(entries) = fs::read_dir(&projects_root) {
         for entry in entries.flatten() {
             let project_dir = entry.path();
             if !project_dir.is_dir() {
                 continue;
             }
-            if read_project_id_from_toml(&project_dir).as_deref() == Some(project_id) {
-                return project_dir;
+            if let Some(id) = read_project_id_from_toml(&project_dir) {
+                if id == project_id {
+                    found = Some(project_dir.clone());
+                }
+                discovered.push((id, project_dir));
             }
         }
+    }
+
+    if !discovered.is_empty() {
+        if let Ok(mut cache) = project_dir_cache().lock() {
+            for (id, dir) in discovered {
+                cache.insert((root.to_path_buf(), id), dir);
+            }
+        }
+    }
+
+    if let Some(project_dir) = found {
+        return project_dir;
     }
 
     root.join("projects").join(safe_visible_path_segment(

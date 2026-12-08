@@ -9,8 +9,10 @@ import { Decoration, WidgetType, type DecorationSet, EditorView } from "@codemir
 import { buildTextDiffParts } from "@/shared/lib/diff";
 import type { AiChangeBlock } from "@/shared/types";
 
+const EMPTY_REVIEW_EXTENSIONS: Extension = [];
+
 export function aiReviewDecorations(changes: AiChangeBlock[]): Extension {
-  if (changes.length === 0) return [];
+  if (changes.length === 0) return EMPTY_REVIEW_EXTENSIONS;
 
   return StateField.define<AiReviewDecorationState>({
     create(state) {

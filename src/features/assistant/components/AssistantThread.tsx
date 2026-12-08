@@ -40,6 +40,8 @@ import type {
 } from "@/shared/types";
 import type { AgentConnectionDirectoryItem } from "@/features/assistant/model/agentConnectionDirectory";
 
+const THREAD_MESSAGE_COMPONENTS = { Message: AssistantMessage };
+
 interface AssistantThreadProps {
   messages: ChatMessage[];
   libraryPath: string;
@@ -177,6 +179,28 @@ export function AssistantThread({
     setDraftRequest({ id: promptRequestId.current, content });
   }
 
+  const actionTargetContextValue = useMemo(
+    () => ({ libraryPath, projects, activeProject, activeSheet }),
+    [libraryPath, projects, activeProject, activeSheet],
+  );
+  const actionActionsContextValue = useMemo(
+    () => ({ onApplyAction, onRejectAction, onRevertAction, onOpenActionTarget }),
+    [onApplyAction, onRejectAction, onRevertAction, onOpenActionTarget],
+  );
+  const changeSetActionsContextValue = useMemo(
+    () => ({
+      shownChangeSetIds,
+      activeSheetId,
+      onShowChanges,
+      onHideChanges,
+      onRollbackChangeSet,
+      onRejectChangeSet,
+      onOpenChangeSetTarget,
+    }),
+    [shownChangeSetIds, activeSheetId, onShowChanges, onHideChanges, onRollbackChangeSet, onRejectChangeSet, onOpenChangeSetTarget],
+  );
+  const userMessageActionsContextValue = useMemo(() => ({ busy, onEditUserMessage }), [busy, onEditUserMessage]);
+
   return (
     <AssistantRuntimeProvider runtime={runtime}>
       <ThreadPrimitive.Root className="flex min-h-0 flex-auto flex-col">
@@ -194,21 +218,11 @@ export function AssistantThread({
             <AssistantRunMapContext.Provider value={runByMessageId}>
               <AssistantContextPreviewMapContext.Provider value={contextPreviewsByMessageId}>
                 <AssistantMessageMapContext.Provider value={messageById}>
-                  <AssistantActionTargetContext.Provider value={{ libraryPath, projects, activeProject, activeSheet }}>
-                    <AssistantActionActionsContext.Provider value={{ onApplyAction, onRejectAction, onRevertAction, onOpenActionTarget }}>
-                      <AssistantChangeSetActionsContext.Provider
-                        value={{
-                          shownChangeSetIds,
-                          activeSheetId,
-                          onShowChanges,
-                          onHideChanges,
-                          onRollbackChangeSet,
-                          onRejectChangeSet,
-                          onOpenChangeSetTarget,
-                        }}
-                      >
-                        <AssistantUserMessageActionsContext.Provider value={{ busy, onEditUserMessage }}>
-                          <ThreadPrimitive.Messages components={{ Message: AssistantMessage }} />
+                  <AssistantActionTargetContext.Provider value={actionTargetContextValue}>
+                    <AssistantActionActionsContext.Provider value={actionActionsContextValue}>
+                      <AssistantChangeSetActionsContext.Provider value={changeSetActionsContextValue}>
+                        <AssistantUserMessageActionsContext.Provider value={userMessageActionsContextValue}>
+                          <ThreadPrimitive.Messages components={THREAD_MESSAGE_COMPONENTS} />
                         </AssistantUserMessageActionsContext.Provider>
                       </AssistantChangeSetActionsContext.Provider>
                     </AssistantActionActionsContext.Provider>

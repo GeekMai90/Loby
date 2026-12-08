@@ -4,7 +4,7 @@
  * [POS]: editor feature 的专注写作布局协调边界；只管理主编辑器栏位快照，不创建独立窗口
  * [PROTOCOL]: 变更时更新此头部，然后检查 AGENTS.md
  */
-import { useRef } from "react";
+import { useEffect, useRef } from "react";
 
 interface FocusLayoutSnapshot {
   libraryRailOpen: boolean;
@@ -33,9 +33,20 @@ export function useFocusModeLayout({
   onRailModeSwitchExpandedChange,
 }: UseFocusModeLayoutOptions) {
   const previousLayoutRef = useRef<FocusLayoutSnapshot | null>(null);
+  const restoreInspectorFrameRef = useRef<number | null>(null);
+
+  function cancelPendingInspectorRestore() {
+    if (restoreInspectorFrameRef.current !== null) {
+      window.cancelAnimationFrame(restoreInspectorFrameRef.current);
+      restoreInspectorFrameRef.current = null;
+    }
+  }
+
+  useEffect(() => cancelPendingInspectorRestore, []);
 
   function setFocusModeEnabled(enabled: boolean) {
     if (enabled === focusMode) return;
+    cancelPendingInspectorRestore();
 
     if (enabled) {
       previousLayoutRef.current = { libraryRailOpen, sheetRailOpen, inspectorOpen };
@@ -51,8 +62,17 @@ export function useFocusModeLayout({
     previousLayoutRef.current = null;
     onLibraryRailOpenChange(previousLayout.libraryRailOpen);
     onSheetRailOpenChange(previousLayout.sheetRailOpen);
-    onInspectorOpenChange(previousLayout.inspectorOpen);
     onFocusModeChange(false);
+
+    if (previousLayout.inspectorOpen) {
+      // 延迟一帧再挂载右侧 AI 助手，避免重组件同步挂载阻塞左侧边栏展开首帧
+      restoreInspectorFrameRef.current = window.requestAnimationFrame(() => {
+        restoreInspectorFrameRef.current = null;
+        onInspectorOpenChange(true);
+      });
+    } else {
+      onInspectorOpenChange(false);
+    }
   }
 
   function toggleFocusMode() {

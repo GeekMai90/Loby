@@ -4,7 +4,7 @@
  * [POS]: AI 助手 feature 的界面组合单元，连接 AI 助手状态与共享 UI，不持有跨功能应用状态
  * [PROTOCOL]: 变更时更新此头部，然后检查 AGENTS.md
  */
-import { useContext, useEffect, useRef, useState } from "react";
+import { memo, useContext, useEffect, useRef, useState } from "react";
 import { MessagePrimitive, useMessage } from "@assistant-ui/react";
 import { MarkdownTextPrimitive } from "@assistant-ui/react-markdown";
 import { Copy, Pencil } from "lucide-react";
@@ -34,7 +34,10 @@ import {
 } from "@/features/assistant/components/AssistantMessageContexts";
 import { filterReviewPanelChangeSets } from "@/features/assistant/model/aiChangeSets";
 
-export function AssistantMessage() {
+const ASSISTANT_REMARK_PLUGINS = [remarkGfm];
+const ASSISTANT_PART_COMPONENTS = { Text: AssistantMarkdownText, Empty: AssistantPendingPart };
+
+export const AssistantMessage = memo(function AssistantMessage() {
   const runByMessageId = useContext(AssistantRunMapContext);
   const contextPreviewsByMessageId = useContext(AssistantContextPreviewMapContext);
   const messageById = useContext(AssistantMessageMapContext);
@@ -132,7 +135,7 @@ export function AssistantMessage() {
             hasContent={!hideRunErrorEcho && (role !== "user" || Boolean(sourceMessage?.content))}
             attachments={sourceMessage?.attachments}
           >
-            <MessagePrimitive.Parts components={{ Text: AssistantMarkdownText, Empty: AssistantPendingPart }} />
+            <MessagePrimitive.Parts components={ASSISTANT_PART_COMPONENTS} />
           </AssistantMessageBody>
           {role === "assistant" && run && <AssistantRunArtifacts activities={run.activities} actions={sourceMessage?.actions} />}
           {role === "assistant" && sourceMessage?.actions && sourceMessage.actions.length > 0 && (
@@ -172,10 +175,10 @@ export function AssistantMessage() {
       )}
     </MessagePrimitive.Root>
   );
-}
+});
 
 function AssistantMarkdownText() {
-  return <MarkdownTextPrimitive className="assistant-markdown" remarkPlugins={[remarkGfm]} />;
+  return <MarkdownTextPrimitive className="assistant-markdown" remarkPlugins={ASSISTANT_REMARK_PLUGINS} />;
 }
 
 function AssistantPendingPart() {

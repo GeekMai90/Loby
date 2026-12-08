@@ -10,7 +10,7 @@ use crate::library::rebuild_library_index_at;
 use crate::markdown::safe_visible_path_segment;
 use crate::models::{
     LibraryImageCentralizationResult, ProjectResourceFile, TrashEntry, UnusedImageCandidate,
-    UnusedImageCleanupResult, WritingProject,
+    UnusedImageCleanupResult,
 };
 use crate::project_paths::ensure_library_image_dir;
 use std::collections::HashSet;
@@ -19,18 +19,89 @@ use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 #[tauri::command]
-pub(crate) fn scan_unused_library_images(
+pub(crate) async fn scan_unused_library_images(
     path: String,
 ) -> Result<Vec<UnusedImageCandidate>, String> {
-    scan_unused_library_images_at(&PathBuf::from(path))
+    tauri::async_runtime::spawn_blocking(move || {
+        scan_unused_library_images_at(&PathBuf::from(path))
+    })
+    .await
+    .map_err(|error| error.to_string())?
 }
 
 #[tauri::command]
-pub(crate) fn trash_unused_library_images(
+pub(crate) async fn trash_unused_library_images(
     path: String,
     image_paths: Vec<String>,
 ) -> Result<UnusedImageCleanupResult, String> {
-    trash_unused_library_images_at(&PathBuf::from(path), image_paths)
+    tauri::async_runtime::spawn_blocking(move || {
+        trash_unused_library_images_at(&PathBuf::from(path), image_paths)
+    })
+    .await
+    .map_err(|error| error.to_string())?
+}
+
+fn collect_referenced_image_names_from_text(text: &str, referenced: &mut HashSet<String>) {
+    let lower = text.to_lowercase();
+    let bytes = lower.as_bytes();
+    let mut index = 0;
+    while index < bytes.len() {
+        if bytes[index] == b'.' {
+            let tail = &lower[index + 1..];
+            let matched_ext_len = [
+                "jpeg", "webp", "avif", "tiff", "png", "jpg", "gif", "svg", "bmp", "ico", "heic",
+                "heif",
+            ]
+            .iter()
+            .find_map(|ext| {
+                if !tail.starts_with(ext) {
+                    return None;
+                }
+                let after = tail.as_bytes().get(ext.len()).copied();
+                if after.is_none_or(|b| !b.is_ascii_alphanumeric()) {
+                    Some(ext.len())
+                } else {
+                    None
+                }
+            });
+            if let Some(ext_len) = matched_ext_len {
+                let end = index + 1 + ext_len;
+                let mut start = index;
+                while start > 0 {
+                    let prev = bytes[start - 1];
+                    if matches!(
+                        prev,
+                        b'/' | b'\\'
+                            | b'('
+                            | b'"'
+                            | b'\''
+                            | b'['
+                            | b'\n'
+                            | b'\r'
+                            | b'<'
+                            | b'='
+                            | b'|'
+                    ) {
+                        break;
+                    }
+                    start -= 1;
+                }
+                let candidate = lower[start..end].trim();
+                if !candidate.is_empty() {
+                    referenced.insert(candidate.to_string());
+                    if let Some(last_space) = candidate.rfind(' ') {
+                        let tail_word = candidate[last_space + 1..].trim();
+                        if !tail_word.is_empty() {
+                            referenced.insert(tail_word.to_string());
+                        }
+                    }
+                }
+                index = end;
+                continue;
+            }
+        }
+        index += 1;
+    }
 }
 
 fn scan_unused_library_images_at(root: &Path) -> Result<Vec<UnusedImageCandidate>, String> {
@@ -40,35 +111,64 @@ fn scan_unused_library_images_at(root: &Path) -> Result<Vec<UnusedImageCandidate
         return Ok(Vec::new());
     }
 
-    let mut reference_texts = collect_library_markdown_texts(root)?;
-    collect_version_reference_texts(&projects, &mut reference_texts);
-    let normalized_references = reference_texts
-        .into_iter()
-        .map(|text| text.to_lowercase())
-        .collect::<Vec<_>>();
     let mut image_paths = Vec::new();
     collect_image_paths(&image_root, &mut image_paths)?;
+    if image_paths.is_empty() {
+        return Ok(Vec::new());
+    }
 
-    let mut candidates = Vec::new();
+    let mut referenced_names = HashSet::new();
+    let mut reference_texts = collect_library_markdown_texts(root)?;
+    for project in &projects {
+        for sheet in &project.sheets {
+            for version in &sheet.versions {
+                reference_texts.push(version.body.clone());
+            }
+        }
+    }
+    for text in &reference_texts {
+        collect_referenced_image_names_from_text(text, &mut referenced_names);
+    }
+
+    let mut unmatched_paths = Vec::new();
     for image_path in image_paths {
         let Some(name) = image_path.file_name().and_then(|value| value.to_str()) else {
             continue;
         };
         let normalized_name = name.to_lowercase();
         let encoded_name = percent_encoded_filename(name).to_lowercase();
-        if normalized_references.iter().any(|text| {
-            text.contains(&normalized_name)
-                || (encoded_name != normalized_name && text.contains(&encoded_name))
-        }) {
+        if referenced_names.contains(&normalized_name)
+            || (encoded_name != normalized_name && referenced_names.contains(&encoded_name))
+        {
             continue;
         }
-        let metadata = fs::metadata(&image_path).map_err(|error| error.to_string())?;
-        candidates.push(UnusedImageCandidate {
-            name: name.to_string(),
-            path: image_path.display().to_string(),
-            size_bytes: metadata.len(),
-        });
+        let name = name.to_string();
+        unmatched_paths.push((image_path, name, normalized_name, encoded_name));
     }
+
+    let mut candidates = Vec::new();
+    if !unmatched_paths.is_empty() {
+        // 对未命中快速集合的少数候选再做一次精确子串复核，防止含括号/空格等特殊文件名被误判为未使用
+        let normalized_references = reference_texts
+            .into_iter()
+            .map(|text| text.to_lowercase())
+            .collect::<Vec<_>>();
+        for (image_path, name, normalized_name, encoded_name) in unmatched_paths {
+            if normalized_references.iter().any(|text| {
+                text.contains(&normalized_name)
+                    || (encoded_name != normalized_name && text.contains(&encoded_name))
+            }) {
+                continue;
+            }
+            let metadata = fs::metadata(&image_path).map_err(|error| error.to_string())?;
+            candidates.push(UnusedImageCandidate {
+                name,
+                path: image_path.display().to_string(),
+                size_bytes: metadata.len(),
+            });
+        }
+    }
+
     candidates.sort_by(|left, right| left.name.to_lowercase().cmp(&right.name.to_lowercase()));
     Ok(candidates)
 }
@@ -181,6 +281,7 @@ fn collect_library_markdown_texts(root: &Path) -> Result<Vec<String>, String> {
     let mut pending_dirs = vec![root.to_path_buf()];
     let image_root = root.join("assets").join("images");
     let image_trash_root = root.join(".loby").join("trash").join("images");
+    let search_root = root.join(".loby").join("search");
     while let Some(current_dir) = pending_dirs.pop() {
         for entry in fs::read_dir(current_dir).map_err(|error| error.to_string())? {
             let entry = entry.map_err(|error| error.to_string())?;
@@ -190,7 +291,7 @@ fn collect_library_markdown_texts(root: &Path) -> Result<Vec<String>, String> {
             }
             let path = entry.path();
             if file_type.is_dir() {
-                if path != image_root && path != image_trash_root {
+                if path != image_root && path != image_trash_root && path != search_root {
                     pending_dirs.push(path);
                 }
                 continue;
@@ -206,14 +307,6 @@ fn collect_library_markdown_texts(root: &Path) -> Result<Vec<String>, String> {
         }
     }
     Ok(texts)
-}
-
-fn collect_version_reference_texts(projects: &[WritingProject], texts: &mut Vec<String>) {
-    for project in projects {
-        for sheet in &project.sheets {
-            texts.extend(sheet.versions.iter().map(|version| version.body.clone()));
-        }
-    }
 }
 
 fn collect_image_paths(root: &Path, images: &mut Vec<PathBuf>) -> Result<(), String> {
@@ -448,6 +541,9 @@ fn central_image_destination(
 ) -> Result<PathBuf, String> {
     let direct_path = target_dir.join(filename);
     if direct_path.is_file()
+        && fs::metadata(&direct_path)
+            .map(|meta| meta.len() == bytes.len() as u64)
+            .unwrap_or(false)
         && fs::read(&direct_path)
             .map(|existing| existing == bytes)
             .unwrap_or(false)
@@ -771,6 +867,38 @@ mod tests {
         assert!(outside.is_file());
         fs::remove_dir_all(&root).map_err(|error| error.to_string())?;
         fs::remove_dir_all(&outside_root).map_err(|error| error.to_string())?;
+        Ok(())
+    }
+
+    #[test]
+    fn unused_image_scan_preserves_parentheses_and_space_filenames() -> Result<(), String> {
+        let root = test_root("special-filenames");
+        if root.exists() {
+            fs::remove_dir_all(&root).map_err(|error| error.to_string())?;
+        }
+        let image_root = root.join("assets").join("images");
+        let inbox = root.join("inbox");
+        fs::create_dir_all(&image_root).map_err(|error| error.to_string())?;
+        fs::create_dir_all(&inbox).map_err(|error| error.to_string())?;
+        fs::write(image_root.join("screenshot (1).png"), b"used-paren")
+            .map_err(|error| error.to_string())?;
+        fs::write(image_root.join("my hero.png"), b"used-space")
+            .map_err(|error| error.to_string())?;
+        fs::write(image_root.join("orphan.png"), b"orphan").map_err(|error| error.to_string())?;
+        fs::write(
+            inbox.join("post.md"),
+            "---\ncover: my hero.png\n---\n\n![图](<assets/images/screenshot (1).png>)\n",
+        )
+        .map_err(|error| error.to_string())?;
+
+        let candidates = scan_unused_library_images_at(&root)?;
+        let names = candidates
+            .iter()
+            .map(|candidate| candidate.name.as_str())
+            .collect::<Vec<_>>();
+        assert_eq!(names, vec!["orphan.png"]);
+
+        fs::remove_dir_all(&root).map_err(|error| error.to_string())?;
         Ok(())
     }
 }

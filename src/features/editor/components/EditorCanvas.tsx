@@ -5,7 +5,7 @@
  * [PROTOCOL]: 变更时更新此头部，然后检查 AGENTS.md
  */
 import CodeMirror from "@uiw/react-codemirror";
-import { EditorSelection, Transaction, type Extension } from "@codemirror/state";
+import { EditorSelection, Transaction, type Extension, type Text } from "@codemirror/state";
 import { EditorView, type ViewUpdate } from "@codemirror/view";
 import { memo, useEffect, useMemo, useRef, useState } from "react";
 import type { AiChangeBlock, EditorTypographySettings, WritingSheet } from "@/shared/types";
@@ -157,6 +157,7 @@ export function EditorCanvas({
   }
   const runSequenceRef = useRef(0);
   const lastSelectionTextRef = useRef("");
+  const selectionBaseDocRef = useRef<Text | null>(null);
   const [selectionSnapshot, setSelectionSnapshot] = useState<EditorSelectionSnapshot | null>(null);
   const [toolbarSession, setToolbarSession] = useState<EditorSelectionToolbarSession | null>(null);
   const [toolbarFocusWithin, setToolbarFocusWithin] = useState(false);
@@ -342,10 +343,11 @@ export function EditorCanvas({
 
   async function submitInlineAi(prompt: string) {
     if (!selectionSnapshot || toolbarSession?.status !== "ready") return;
+    const baseBody = selectionSnapshot.baseBody || selectionBaseDocRef.current?.toString() || "";
     const selection: InlineAiSelection = {
       sheetId: selectionSnapshot.sheetId,
       sheetTitle: selectionSnapshot.sheetTitle,
-      baseBody: selectionSnapshot.baseBody,
+      baseBody,
       from: selectionSnapshot.from,
       to: selectionSnapshot.to,
       text: selectionSnapshot.text,
@@ -410,7 +412,7 @@ export function EditorCanvas({
       selection: {
         sheetId: selectionSnapshot.sheetId,
         sheetTitle: selectionSnapshot.sheetTitle,
-        baseBody: selectionSnapshot.baseBody,
+        baseBody: selectionSnapshot.baseBody || selectionBaseDocRef.current?.toString() || "",
         from: selectionSnapshot.from,
         to: selectionSnapshot.to,
         text: selectionSnapshot.text,
@@ -556,13 +558,14 @@ export function EditorCanvas({
 
     const position = resolveEditorSelectionToolbarPosition(view, range.from, range.to, canvas, "ready");
     if (!position) return;
+    selectionBaseDocRef.current = view.state.doc;
     setSelectionSnapshot({
       sheetId: sheet.id,
       sheetTitle: sheet.title,
-      baseBody: view.state.doc.toString(),
+      baseBody: "",
       from: range.from,
       to: range.to,
-      text: view.state.sliceDoc(range.from, range.to),
+      text: selectionText,
       position,
     });
     setHandoffDone(false);

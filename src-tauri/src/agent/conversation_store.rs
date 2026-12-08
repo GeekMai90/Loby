@@ -10,9 +10,8 @@ const MAX_CONVERSATION_STORE_BYTES: usize = 64 * 1024 * 1024;
 const CONVERSATIONS_FILE: &str = "conversations.json";
 const CONVERSATIONS_BACKUP_FILE: &str = "conversations.backup.json";
 
-#[tauri::command]
-pub(crate) fn load_conversations(path: String) -> Result<serde_json::Value, String> {
-    let root = canonical_library_path(&path)?;
+fn load_conversations_at(path: &str) -> Result<serde_json::Value, String> {
+    let root = canonical_library_path(path)?;
     let (primary, backup) = conversation_paths(&root);
     match read_conversation_array(&primary) {
         Ok(value) => Ok(value),
@@ -31,17 +30,15 @@ pub(crate) fn load_conversations(path: String) -> Result<serde_json::Value, Stri
     }
 }
 
-#[tauri::command]
-pub(crate) fn save_conversations(
-    path: String,
-    conversations: serde_json::Value,
-) -> Result<String, String> {
+fn save_conversations_at(path: &str, conversations: serde_json::Value) -> Result<String, String> {
     if !conversations.is_array() {
         return Err("AI 会话存储根值必须是数组。".to_string());
     }
-    let root = canonical_library_path(&path)?;
+    let root = canonical_library_path(path)?;
     let ai_dir = root.join(".loby").join("ai");
-    fs::create_dir_all(&ai_dir).map_err(|error| error.to_string())?;
+    if !ai_dir.is_dir() {
+        fs::create_dir_all(&ai_dir).map_err(|error| error.to_string())?;
+    }
     let payload = serde_json::to_vec_pretty(&conversations).map_err(|error| error.to_string())?;
     if payload.len() > MAX_CONVERSATION_STORE_BYTES {
         return Err("AI 会话存储超过 64 MB，请删除不再需要的历史对话。".to_string());
@@ -54,6 +51,23 @@ pub(crate) fn save_conversations(
     }
     write_if_changed(&conversations_path, payload)?;
     Ok(conversations_path.display().to_string())
+}
+
+#[tauri::command]
+pub(crate) async fn load_conversations(path: String) -> Result<serde_json::Value, String> {
+    tauri::async_runtime::spawn_blocking(move || load_conversations_at(&path))
+        .await
+        .map_err(|error| error.to_string())?
+}
+
+#[tauri::command]
+pub(crate) async fn save_conversations(
+    path: String,
+    conversations: serde_json::Value,
+) -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(move || save_conversations_at(&path, conversations))
+        .await
+        .map_err(|error| error.to_string())?
 }
 
 fn read_conversation_array(path: &Path) -> Result<serde_json::Value, String> {
@@ -105,13 +119,13 @@ mod tests {
         let root = tempfile::tempdir().map_err(|error| error.to_string())?;
 
         assert_eq!(
-            load_conversations(root.path().display().to_string())?,
+            load_conversations_at(&root.path().display().to_string())?,
             serde_json::json!([])
         );
         let conversations = serde_json::json!([{"id": "chat-1", "title": "Draft"}]);
-        save_conversations(root.path().display().to_string(), conversations.clone())?;
+        save_conversations_at(&root.path().display().to_string(), conversations.clone())?;
         assert_eq!(
-            load_conversations(root.path().display().to_string())?,
+            load_conversations_at(&root.path().display().to_string())?,
             conversations
         );
         Ok(())
@@ -122,13 +136,13 @@ mod tests {
         let root = tempfile::tempdir().map_err(|error| error.to_string())?;
         let first = serde_json::json!([{"id": "chat-1", "title": "First"}]);
         let second = serde_json::json!([{"id": "chat-1", "title": "Second"}]);
-        save_conversations(root.path().display().to_string(), first.clone())?;
-        save_conversations(root.path().display().to_string(), second)?;
+        save_conversations_at(&root.path().display().to_string(), first.clone())?;
+        save_conversations_at(&root.path().display().to_string(), second)?;
         let (primary, backup) = conversation_paths(root.path());
         assert!(backup.is_file());
         fs::write(primary, b"{broken").map_err(|error| error.to_string())?;
         assert_eq!(
-            load_conversations(root.path().display().to_string())?,
+            load_conversations_at(&root.path().display().to_string())?,
             first
         );
         Ok(())
@@ -138,7 +152,8 @@ mod tests {
     fn rejects_non_array_conversation_roots() {
         let root = tempfile::tempdir().unwrap();
         assert!(
-            save_conversations(root.path().display().to_string(), serde_json::json!({})).is_err()
+            save_conversations_at(&root.path().display().to_string(), serde_json::json!({}))
+                .is_err()
         );
     }
 }

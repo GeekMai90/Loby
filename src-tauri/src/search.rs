@@ -4,7 +4,7 @@
 //! [PROTOCOL]: 变更时更新此头部，然后检查 AGENTS.md
 
 use crate::fs_paths::is_hidden_path;
-use crate::markdown::{markdown_h1_title, sheet_frontmatter_value, strip_loby_frontmatter};
+use crate::markdown::{markdown_h1_title, ParsedSheetFrontmatter};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::fs;
@@ -24,7 +24,7 @@ const DEFAULT_SEARCH_LIMIT: usize = 50;
 
 #[derive(Default)]
 pub(crate) struct SearchIndexState {
-    indexes: Mutex<HashMap<PathBuf, Arc<Mutex<SearchIndex>>>>,
+    indexes: Arc<Mutex<HashMap<PathBuf, Arc<Mutex<SearchIndex>>>>>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -62,15 +62,22 @@ struct SearchIndex {
 }
 
 impl SearchIndexState {
-    fn index_for(&self, root: PathBuf) -> Result<Arc<Mutex<SearchIndex>>, String> {
+    fn index_for_map(
+        indexes: &Mutex<HashMap<PathBuf, Arc<Mutex<SearchIndex>>>>,
+        root: PathBuf,
+    ) -> Result<Arc<Mutex<SearchIndex>>, String> {
         let root = fs::canonicalize(root).map_err(|error| error.to_string())?;
-        let mut indexes = self.indexes.lock().map_err(|error| error.to_string())?;
+        let mut indexes = indexes.lock().map_err(|error| error.to_string())?;
         if let Some(index) = indexes.get(&root) {
             return Ok(index.clone());
         }
         let index = Arc::new(Mutex::new(SearchIndex::open(root.clone())?));
         indexes.insert(root, index.clone());
         Ok(index)
+    }
+
+    fn shared_indexes(&self) -> Arc<Mutex<HashMap<PathBuf, Arc<Mutex<SearchIndex>>>>> {
+        self.indexes.clone()
     }
 }
 
@@ -214,6 +221,13 @@ impl SearchIndex {
                 requires_full_scan = true;
                 continue;
             };
+            let size = metadata.len();
+            let modified = modified_at_nanos(&metadata);
+            if self.manifest.files.get(&key).is_some_and(|previous| {
+                previous.size == size && previous.modified_at_nanos == modified
+            }) {
+                continue;
+            }
             let Ok(raw) = fs::read_to_string(&path) else {
                 requires_full_scan = true;
                 continue;
@@ -224,17 +238,9 @@ impl SearchIndex {
             };
             let fingerprint = IndexedFile {
                 sheet_id: document.sheet_id.clone(),
-                size: metadata.len(),
-                modified_at_nanos: modified_at_nanos(&metadata),
+                size,
+                modified_at_nanos: modified,
             };
-            let unchanged = self.manifest.files.get(&key).is_some_and(|previous| {
-                previous.sheet_id == fingerprint.sheet_id
-                    && previous.size == fingerprint.size
-                    && previous.modified_at_nanos == fingerprint.modified_at_nanos
-            });
-            if unchanged {
-                continue;
-            }
             let previous_sheet_id = self
                 .manifest
                 .files
@@ -340,8 +346,11 @@ struct IndexedDocument {
 
 impl IndexedDocument {
     fn from_markdown(path: &Path, raw: &str) -> Option<Self> {
-        let body = strip_loby_frontmatter(raw).to_string();
-        let title = sheet_frontmatter_value(raw, "title")
+        let parsed = ParsedSheetFrontmatter::parse(raw);
+        let sheet_id = parsed.value("id")?;
+        let body = parsed.body().to_string();
+        let title = parsed
+            .value("title")
             .or_else(|| markdown_h1_title(&body))
             .unwrap_or_else(|| {
                 path.file_stem()
@@ -349,7 +358,6 @@ impl IndexedDocument {
                     .unwrap_or("未命名文稿")
                     .to_string()
             });
-        let sheet_id = sheet_frontmatter_value(raw, "id")?;
         Some(Self {
             sheet_id,
             title,
@@ -448,7 +456,7 @@ fn load_manifest(path: &Path) -> Result<SearchManifest, String> {
 
 fn save_manifest(path: &Path, manifest: &SearchManifest) -> Result<(), String> {
     let temporary = path.with_extension("json.tmp");
-    let raw = serde_json::to_vec_pretty(manifest).map_err(|error| error.to_string())?;
+    let raw = serde_json::to_vec(manifest).map_err(|error| error.to_string())?;
     fs::write(&temporary, raw).map_err(|error| error.to_string())?;
     fs::rename(temporary, path).map_err(|error| error.to_string())
 }
@@ -458,12 +466,11 @@ pub(crate) async fn ensure_search_index(
     path: String,
     state: State<'_, SearchIndexState>,
 ) -> Result<(), String> {
-    let index = state.index_for(PathBuf::from(path))?;
+    let indexes = state.shared_indexes();
     tokio::task::spawn_blocking(move || {
-        index
-            .lock()
-            .map_err(|error| error.to_string())?
-            .ensure_current()
+        let index = SearchIndexState::index_for_map(&indexes, PathBuf::from(path))?;
+        let mut guard = index.lock().map_err(|error| error.to_string())?;
+        guard.ensure_current()
     })
     .await
     .map_err(|error| error.to_string())?
@@ -478,12 +485,11 @@ pub(crate) async fn update_search_index_paths(
     if paths.is_empty() {
         return Ok(());
     }
-    let index = state.index_for(PathBuf::from(path))?;
+    let indexes = state.shared_indexes();
     tokio::task::spawn_blocking(move || {
-        index
-            .lock()
-            .map_err(|error| error.to_string())?
-            .update_paths(&paths)
+        let index = SearchIndexState::index_for_map(&indexes, PathBuf::from(path))?;
+        let mut guard = index.lock().map_err(|error| error.to_string())?;
+        guard.update_paths(&paths)
     })
     .await
     .map_err(|error| error.to_string())?
@@ -496,8 +502,9 @@ pub(crate) async fn search_library(
     limit: Option<usize>,
     state: State<'_, SearchIndexState>,
 ) -> Result<Vec<SearchHit>, String> {
-    let index = state.index_for(PathBuf::from(path))?;
+    let indexes = state.shared_indexes();
     tokio::task::spawn_blocking(move || {
+        let index = SearchIndexState::index_for_map(&indexes, PathBuf::from(path))?;
         let mut index = index.lock().map_err(|error| error.to_string())?;
         index.ensure_ready()?;
         index.search(&query, limit.unwrap_or(DEFAULT_SEARCH_LIMIT))

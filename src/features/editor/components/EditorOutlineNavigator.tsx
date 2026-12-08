@@ -4,7 +4,6 @@
  * [POS]: 编辑器大纲的旁路投影；正文高频提交只重置刷新计时，标题解析和标记树在短暂停顿后更新，实际滚动几何仍由 EditorCanvas 持有
  * [PROTOCOL]: 变更时更新此头部，然后检查 AGENTS.md
  */
-import { motion, useReducedMotion } from "motion/react";
 import { memo, useEffect, useMemo, useRef, useState, type CSSProperties, type FocusEvent, type KeyboardEvent } from "react";
 import { editorOutlineMarkerWidth } from "@/features/editor/model/editorOutlineNavigator";
 import { getSheetHeadings } from "@/features/editor/model/markdownOutline";
@@ -15,12 +14,6 @@ interface EditorOutlineNavigatorProps {
   onRevealPosition: (position: number) => void;
 }
 
-const MARKER_SPRING = {
-  type: "spring" as const,
-  stiffness: 520,
-  damping: 38,
-  mass: 0.35,
-};
 const OUTLINE_REFRESH_DELAY_MS = 400;
 
 export function EditorOutlineNavigator({ body, onRevealPosition }: EditorOutlineNavigatorProps) {
@@ -47,7 +40,6 @@ const EditorOutlineMarkers = memo(function EditorOutlineMarkers({
   const buttonRefs = useRef<Array<HTMLButtonElement | null>>([]);
   const [hoveredIndex, setHoveredIndex] = useState<number | null>(null);
   const [focusedIndex, setFocusedIndex] = useState<number | null>(null);
-  const prefersReducedMotion = useReducedMotion();
   const activeIndex = hoveredIndex ?? focusedIndex;
 
   if (headings.length < 2) return null;
@@ -110,16 +102,16 @@ const EditorOutlineMarkers = memo(function EditorOutlineMarkers({
                 onKeyDown={(event) => handleKeyDown(event, index)}
                 onClick={() => onRevealPosition(heading.position)}
               >
-                <motion.span
+                <span
                   className="editor-outline-marker"
                   aria-hidden="true"
-                  initial={false}
-                  animate={{ width: editorOutlineMarkerWidth(index, activeIndex) }}
-                  transition={prefersReducedMotion ? { duration: 0 } : MARKER_SPRING}
+                  style={{ width: editorOutlineMarkerWidth(index, activeIndex) }}
                 />
-                <span className="editor-outline-title" aria-hidden={!active}>
-                  {heading.text}
-                </span>
+                {active && (
+                  <span className="editor-outline-title" aria-hidden="false">
+                    {heading.text}
+                  </span>
+                )}
               </button>
             </li>
           );

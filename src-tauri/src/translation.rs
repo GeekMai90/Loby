@@ -43,11 +43,15 @@ struct TranslatedText {
 }
 
 #[tauri::command]
-pub(crate) fn get_baidu_translation_settings() -> Result<BaiduTranslationSettings, String> {
-    let credentials = read_credentials().ok();
-    Ok(BaiduTranslationSettings {
-        configured: credentials.as_ref().is_some_and(credentials_are_complete),
+pub(crate) async fn get_baidu_translation_settings() -> Result<BaiduTranslationSettings, String> {
+    tauri::async_runtime::spawn_blocking(|| {
+        let credentials = read_credentials().ok();
+        Ok(BaiduTranslationSettings {
+            configured: credentials.as_ref().is_some_and(credentials_are_complete),
+        })
     })
+    .await
+    .map_err(|error| error.to_string())?
 }
 
 #[tauri::command]

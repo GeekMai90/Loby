@@ -403,6 +403,98 @@ pub(crate) fn render_sheet_markdown(sheet: &WritingSheet) -> String {
     )
 }
 
+pub(crate) struct ParsedSheetFrontmatter<'a> {
+    mapping: Option<YamlMapping>,
+    body: &'a str,
+}
+
+impl<'a> ParsedSheetFrontmatter<'a> {
+    pub(crate) fn parse(raw: &'a str) -> Self {
+        let normalized = raw.strip_prefix('\u{feff}').unwrap_or(raw);
+        let Some((frontmatter, body)) = split_frontmatter(normalized) else {
+            return Self {
+                mapping: None,
+                body: normalized,
+            };
+        };
+        let mapping = serde_yaml::from_str::<YamlMapping>(frontmatter).ok();
+        Self { mapping, body }
+    }
+
+    pub(crate) fn body(&self) -> &'a str {
+        self.body
+    }
+
+    pub(crate) fn value(&self, key: &str) -> Option<String> {
+        let mapping = self.mapping.as_ref()?;
+        let value = mapping
+            .get("loby")
+            .and_then(YamlValue::as_mapping)
+            .and_then(|loby| loby.get(key))
+            .or_else(|| mapping.get(key))?;
+        yaml_scalar_string(value)
+    }
+
+    pub(crate) fn properties(&self) -> BTreeMap<String, JsonValue> {
+        let Some(mapping) = self.mapping.as_ref() else {
+            return BTreeMap::new();
+        };
+        mapping
+            .iter()
+            .filter_map(|(key, value)| {
+                let key = key.as_str()?.to_string();
+                if is_reserved_sheet_property(&key) {
+                    return None;
+                }
+                serde_json::to_value(value).ok().map(|value| (key, value))
+            })
+            .collect()
+    }
+
+    pub(crate) fn tags(&self) -> Vec<String> {
+        let Some(mapping) = self.mapping.as_ref() else {
+            return Vec::new();
+        };
+        mapping
+            .get("tags")
+            .and_then(YamlValue::as_sequence)
+            .map(|values| {
+                values
+                    .iter()
+                    .filter_map(YamlValue::as_str)
+                    .map(str::trim)
+                    .filter(|value| !value.is_empty())
+                    .map(str::to_string)
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
+    pub(crate) fn publications(
+        &self,
+    ) -> BTreeMap<String, crate::models::PublishingTargetPublication> {
+        let Some(loby) = self
+            .mapping
+            .as_ref()
+            .and_then(|mapping| mapping.get("loby"))
+            .and_then(YamlValue::as_mapping)
+        else {
+            return BTreeMap::new();
+        };
+        if let Some(value) = loby.get("publications") {
+            return serde_yaml::from_value(value.clone()).unwrap_or_default();
+        }
+        let mut publications = BTreeMap::new();
+        if let Some(publication) = loby
+            .get("blog")
+            .and_then(|value| serde_yaml::from_value(value.clone()).ok())
+        {
+            publications.insert("github-blog".to_string(), publication);
+        }
+        publications
+    }
+}
+
 pub(crate) fn strip_loby_frontmatter(markdown: &str) -> &str {
     let normalized = markdown.strip_prefix('\u{feff}').unwrap_or(markdown);
     split_frontmatter(normalized)
@@ -411,84 +503,24 @@ pub(crate) fn strip_loby_frontmatter(markdown: &str) -> &str {
 }
 
 pub(crate) fn sheet_frontmatter_value(raw: &str, key: &str) -> Option<String> {
-    let (frontmatter, _) = split_frontmatter(raw)?;
-    let mapping = serde_yaml::from_str::<YamlMapping>(frontmatter).ok()?;
-    let key_value = YamlValue::String(key.to_string());
-    let value = mapping
-        .get(YamlValue::String("loby".to_string()))
-        .and_then(YamlValue::as_mapping)
-        .and_then(|loby| loby.get(&key_value))
-        .or_else(|| mapping.get(&key_value))?;
-    yaml_scalar_string(value)
+    ParsedSheetFrontmatter::parse(raw).value(key)
 }
 
+#[allow(dead_code)]
 pub(crate) fn sheet_frontmatter_properties(raw: &str) -> BTreeMap<String, JsonValue> {
-    let Some((frontmatter, _)) = split_frontmatter(raw) else {
-        return BTreeMap::new();
-    };
-    let Ok(mapping) = serde_yaml::from_str::<YamlMapping>(frontmatter) else {
-        return BTreeMap::new();
-    };
-    mapping
-        .iter()
-        .filter_map(|(key, value)| {
-            let key = key.as_str()?.to_string();
-            if is_reserved_sheet_property(&key) {
-                return None;
-            }
-            serde_json::to_value(value).ok().map(|value| (key, value))
-        })
-        .collect()
+    ParsedSheetFrontmatter::parse(raw).properties()
 }
 
+#[allow(dead_code)]
 pub(crate) fn sheet_frontmatter_tags(raw: &str) -> Vec<String> {
-    let Some((frontmatter, _)) = split_frontmatter(raw) else {
-        return Vec::new();
-    };
-    let Ok(mapping) = serde_yaml::from_str::<YamlMapping>(frontmatter) else {
-        return Vec::new();
-    };
-    mapping
-        .get(YamlValue::String("tags".to_string()))
-        .and_then(YamlValue::as_sequence)
-        .map(|values| {
-            values
-                .iter()
-                .filter_map(YamlValue::as_str)
-                .map(str::trim)
-                .filter(|value| !value.is_empty())
-                .map(str::to_string)
-                .collect()
-        })
-        .unwrap_or_default()
+    ParsedSheetFrontmatter::parse(raw).tags()
 }
 
+#[allow(dead_code)]
 pub(crate) fn sheet_frontmatter_publications(
     raw: &str,
 ) -> BTreeMap<String, crate::models::PublishingTargetPublication> {
-    let Some((frontmatter, _)) = split_frontmatter(raw) else {
-        return BTreeMap::new();
-    };
-    let Ok(mapping) = serde_yaml::from_str::<YamlMapping>(frontmatter) else {
-        return BTreeMap::new();
-    };
-    let Some(loby) = mapping
-        .get(YamlValue::String("loby".to_string()))
-        .and_then(YamlValue::as_mapping)
-    else {
-        return BTreeMap::new();
-    };
-    if let Some(value) = loby.get(YamlValue::String("publications".to_string())) {
-        return serde_yaml::from_value(value.clone()).unwrap_or_default();
-    }
-    let mut publications = BTreeMap::new();
-    if let Some(publication) = loby
-        .get(YamlValue::String("blog".to_string()))
-        .and_then(|value| serde_yaml::from_value(value.clone()).ok())
-    {
-        publications.insert("github-blog".to_string(), publication);
-    }
-    publications
+    ParsedSheetFrontmatter::parse(raw).publications()
 }
 
 fn split_frontmatter(markdown: &str) -> Option<(&str, &str)> {

@@ -83,7 +83,7 @@ export function SheetList({
   const scrollbarDragRef = useRef<ScrollbarDragState | null>(null);
   const listId = `sheet-list-${useId().replace(/:/g, "")}`;
   const handledScrollRequestIdRef = useRef<number | null>(null);
-  const selectedSheetIdSet = new Set(selectedSheetIds);
+  const selectedSheetIdSet = useMemo(() => new Set(selectedSheetIds), [selectedSheetIds]);
   const sheetIndexById = useMemo(() => new Map(sheets.map((sheet, index) => [sheet.id, index])), [sheets]);
   const activeSheetIndex = sheetIndexById.get(activeSheetId) ?? -1;
   const draggingSheetIndex = sheetIndexById.get(draggingSheetId) ?? -1;

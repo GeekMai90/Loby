@@ -12,49 +12,50 @@ use std::collections::HashSet;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 const CHATGPT_MODELS_URL: &str = "https://chatgpt.com/backend-api/codex/models";
-const MODELS_REFRESH_TIMEOUT: Duration = Duration::from_secs(5);
+const CODEX_MODELS_CLIENT_VERSION: &str = "0.999.0";
+const MODELS_REFRESH_TIMEOUT: Duration = Duration::from_secs(15);
 const FALLBACK_CONTEXT_WINDOW_TOKENS: u64 = 128_000;
 
 #[derive(Debug, Deserialize)]
 struct RemoteModelsResponse {
     #[serde(default)]
-    models: Vec<RemoteModel>,
+    models: Option<Vec<Value>>,
 }
 
 #[derive(Debug, Deserialize)]
 struct RemoteModel {
     slug: String,
     #[serde(default)]
-    display_name: String,
+    display_name: Option<String>,
     description: Option<String>,
     default_reasoning_level: Option<String>,
     #[serde(default)]
-    supported_reasoning_levels: Vec<RemoteReasoningLevel>,
+    supported_reasoning_levels: Option<Vec<RemoteReasoningLevel>>,
     visibility: Option<String>,
     #[serde(default)]
-    priority: i32,
+    priority: Option<i32>,
     context_window: Option<u64>,
     max_context_window: Option<u64>,
     #[serde(default)]
-    additional_speed_tiers: Vec<String>,
+    additional_speed_tiers: Option<Vec<String>>,
     #[serde(default)]
-    service_tiers: Vec<RemoteServiceTier>,
+    service_tiers: Option<Vec<RemoteServiceTier>>,
 }
 
 #[derive(Debug, Deserialize)]
 struct RemoteReasoningLevel {
     effort: String,
     #[serde(default)]
-    description: String,
+    description: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
 struct RemoteServiceTier {
     id: String,
     #[serde(default)]
-    name: String,
+    name: Option<String>,
     #[serde(default)]
-    description: String,
+    description: Option<String>,
 }
 
 pub(super) async fn model_catalog() -> Result<AgentModelCatalog, String> {
@@ -62,7 +63,7 @@ pub(super) async fn model_catalog() -> Result<AgentModelCatalog, String> {
     let response = provider_http::send_provider_request(
         provider_http::http_client()?
             .get(CHATGPT_MODELS_URL)
-            .query(&[("client_version", env!("CARGO_PKG_VERSION"))])
+            .query(&[("client_version", CODEX_MODELS_CLIENT_VERSION)])
             .timeout(MODELS_REFRESH_TIMEOUT)
             .bearer_auth(access.token)
             .header("ChatGPT-Account-Id", access.account_id)
@@ -83,10 +84,12 @@ fn catalog_from_value(value: Value) -> Result<AgentModelCatalog, String> {
         .map_err(|_| "ChatGPT 返回了无法识别的模型目录。".to_string())?;
     let mut remote_models = response
         .models
+        .unwrap_or_default()
         .into_iter()
+        .filter_map(|raw_model| serde_json::from_value::<RemoteModel>(raw_model).ok())
         .filter(|model| model.visibility.as_deref().unwrap_or("list") == "list")
         .collect::<Vec<_>>();
-    remote_models.sort_by_key(|model| model.priority);
+    remote_models.sort_by_key(|model| model.priority.unwrap_or(i32::MAX));
 
     let mut seen = HashSet::new();
     let models = remote_models
@@ -112,19 +115,23 @@ fn catalog_from_value(value: Value) -> Result<AgentModelCatalog, String> {
 fn agent_model_option(remote: RemoteModel) -> AgentModelOption {
     let supported_reasoning_levels = remote
         .supported_reasoning_levels
+        .unwrap_or_default()
         .into_iter()
         .filter(|level| valid_identifier(&level.effort))
         .take(16)
-        .map(|level| AgentReasoningLevel {
-            description: bounded_text(
-                if level.description.trim().is_empty() {
-                    &level.effort
-                } else {
-                    &level.description
-                },
-                160,
-            ),
-            effort: level.effort,
+        .map(|level| {
+            let description_text = level.description.as_deref().unwrap_or_default();
+            AgentReasoningLevel {
+                description: bounded_text(
+                    if description_text.trim().is_empty() {
+                        &level.effort
+                    } else {
+                        description_text
+                    },
+                    160,
+                ),
+                effort: level.effort,
+            }
         })
         .collect::<Vec<_>>();
     let default_reasoning_level = remote
@@ -142,27 +149,30 @@ fn agent_model_option(remote: RemoteModel) -> AgentModelOption {
         .unwrap_or_default();
     let additional_speed_tiers = remote
         .additional_speed_tiers
+        .unwrap_or_default()
         .into_iter()
         .filter(|tier| valid_identifier(tier))
         .take(8)
         .collect();
     let service_tiers = remote
         .service_tiers
+        .unwrap_or_default()
         .into_iter()
         .filter(|tier| valid_identifier(&tier.id))
         .take(8)
         .map(|tier| AgentServiceTier {
             id: tier.id,
-            name: bounded_text(&tier.name, 64),
-            description: bounded_text(&tier.description, 160),
+            name: bounded_text(tier.name.as_deref().unwrap_or_default(), 64),
+            description: bounded_text(tier.description.as_deref().unwrap_or_default(), 160),
         })
         .collect();
 
+    let display_name = remote.display_name.unwrap_or_default();
     AgentModelOption {
-        display_name: if remote.display_name.trim().is_empty() {
+        display_name: if display_name.trim().is_empty() {
             remote.slug.clone()
         } else {
-            bounded_text(&remote.display_name, 96)
+            bounded_text(&display_name, 96)
         },
         slug: remote.slug,
         description: bounded_text(remote.description.as_deref().unwrap_or_default(), 240),

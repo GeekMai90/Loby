@@ -36,27 +36,33 @@ struct SkillRoot {
 }
 
 #[tauri::command]
-pub(crate) fn list_agent_skills(
+pub(crate) async fn list_agent_skills(
     app: tauri::AppHandle,
     library_path: Option<String>,
 ) -> Result<Vec<AgentSkill>, String> {
-    list_skills(&app, library_path.as_deref())
+    tauri::async_runtime::spawn_blocking(move || list_skills(&app, library_path.as_deref()))
+        .await
+        .map_err(|error| error.to_string())?
 }
 
 #[tauri::command]
-pub(crate) fn read_agent_skill_instructions(
+pub(crate) async fn read_agent_skill_instructions(
     app: tauri::AppHandle,
     library_path: Option<String>,
     paths: Vec<String>,
 ) -> Result<Vec<AgentSkillInstruction>, String> {
-    let roots = skill_roots(&app, library_path.as_deref())?
-        .into_iter()
-        .filter_map(|root| root.path.canonicalize().ok())
-        .collect::<Vec<_>>();
-    paths
-        .into_iter()
-        .map(|path| read_skill_instruction(&roots, &path))
-        .collect()
+    tauri::async_runtime::spawn_blocking(move || {
+        let roots = skill_roots(&app, library_path.as_deref())?
+            .into_iter()
+            .filter_map(|root| root.path.canonicalize().ok())
+            .collect::<Vec<_>>();
+        paths
+            .into_iter()
+            .map(|path| read_skill_instruction(&roots, &path))
+            .collect()
+    })
+    .await
+    .map_err(|error| error.to_string())?
 }
 
 #[tauri::command]

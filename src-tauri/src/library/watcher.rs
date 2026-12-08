@@ -7,7 +7,7 @@ use notify::{RecursiveMode, Watcher};
 use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::{Mutex, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 use tauri::Emitter;
 
@@ -48,59 +48,72 @@ struct ActiveLibraryWatcher {
 
 #[derive(Default)]
 pub(crate) struct LibraryWatcherState {
-    active: Mutex<Option<ActiveLibraryWatcher>>,
+    active: Arc<Mutex<Option<ActiveLibraryWatcher>>>,
 }
 
 #[tauri::command]
-pub(crate) fn watch_library(
+pub(crate) async fn watch_library(
     path: String,
     app: tauri::AppHandle,
     state: tauri::State<'_, LibraryWatcherState>,
 ) -> Result<(), String> {
-    let root = fs::canonicalize(PathBuf::from(path)).map_err(|error| error.to_string())?;
-    if !root.is_dir() {
-        return Err("Library path is not a directory.".to_string());
-    }
-
-    let mut active = state.active.lock().map_err(|error| error.to_string())?;
-    if active.as_ref().map(|watcher| watcher.root.as_path()) == Some(root.as_path()) {
-        return Ok(());
-    }
-
-    let event_root = root.clone();
-    let mut watcher = notify::recommended_watcher(move |result: notify::Result<notify::Event>| {
-        let Ok(event) = result else {
-            return;
-        };
-        let paths = event
-            .paths
-            .iter()
-            .filter(|path| is_library_content_event_path(&event_root, path))
-            .filter(|path| !is_recent_internal_write(path))
-            .map(|path| path.display().to_string())
-            .collect::<Vec<_>>();
-        if paths.is_empty() {
-            return;
+    let active_state = state.active.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let root = fs::canonicalize(PathBuf::from(path)).map_err(|error| error.to_string())?;
+        if !root.is_dir() {
+            return Err("Library path is not a directory.".to_string());
         }
-        let _ = app.emit(
-            "loby://library-files-changed",
-            LibraryFileChange {
-                paths,
-                kind: format!("{:?}", event.kind),
-            },
-        );
+
+        let mut active = active_state.lock().map_err(|error| error.to_string())?;
+        if active.as_ref().map(|watcher| watcher.root.as_path()) == Some(root.as_path()) {
+            return Ok(());
+        }
+
+        let event_root = root.clone();
+        let mut watcher =
+            notify::recommended_watcher(move |result: notify::Result<notify::Event>| {
+                let Ok(event) = result else {
+                    return;
+                };
+                if matches!(
+                    event.kind,
+                    notify::EventKind::Access(_)
+                        | notify::EventKind::Modify(notify::event::ModifyKind::Metadata(_))
+                ) {
+                    return;
+                }
+                let paths = event
+                    .paths
+                    .iter()
+                    .filter(|path| is_library_content_event_path(&event_root, path))
+                    .filter(|path| !is_recent_internal_write(path))
+                    .map(|path| path.display().to_string())
+                    .collect::<Vec<_>>();
+                if paths.is_empty() {
+                    return;
+                }
+                let _ = app.emit(
+                    "loby://library-files-changed",
+                    LibraryFileChange {
+                        paths,
+                        kind: format!("{:?}", event.kind),
+                    },
+                );
+            })
+            .map_err(|error| error.to_string())?;
+
+        watcher
+            .watch(&root, RecursiveMode::Recursive)
+            .map_err(|error| error.to_string())?;
+
+        *active = Some(ActiveLibraryWatcher {
+            root,
+            _watcher: watcher,
+        });
+        Ok(())
     })
-    .map_err(|error| error.to_string())?;
-
-    watcher
-        .watch(&root, RecursiveMode::Recursive)
-        .map_err(|error| error.to_string())?;
-
-    *active = Some(ActiveLibraryWatcher {
-        root,
-        _watcher: watcher,
-    });
-    Ok(())
+    .await
+    .map_err(|error| error.to_string())?
 }
 
 fn is_library_content_event_path(root: &Path, path: &Path) -> bool {
