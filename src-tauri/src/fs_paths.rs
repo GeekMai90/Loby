@@ -1,5 +1,5 @@
 //! [INPUT]: 依赖 std fs/OpenOptions、path、Write 与系统时间，处理所有调用方传入的非可信路径片段
-//! [OUTPUT]: 向 crate 提供 write_if_changed、带写前登记的 write_if_changed_with、path_file_stem、is_hidden_path、is_markdown_file、跨平台绝对路径判断、safe_file_segment、stable_id_segment、safe_export_filename、safe_resource_filename 等受控能力
+//! [OUTPUT]: 向 crate 提供已比较内容的 write_changed_file、write_if_changed、带写前登记的 write_if_changed_with、path_file_stem、is_hidden_path、is_markdown_file、跨平台绝对路径判断、safe_file_segment、stable_id_segment、safe_export_filename、safe_resource_filename 等受控能力
 //! [POS]: native 共享基础层，为多个领域提供序列化、路径、Markdown 或系统能力
 //! [PROTOCOL]: 变更时更新此头部，然后检查 AGENTS.md
 use std::fs;
@@ -31,6 +31,16 @@ pub(crate) fn write_if_changed_with(
         return Ok(false);
     }
 
+    write_changed_file(path, contents, before_write)?;
+    Ok(true)
+}
+
+// 已读取旧内容的调用方直接复用替换步骤，避免再把整个文件读入内存。
+pub(crate) fn write_changed_file(
+    path: &Path,
+    contents: &[u8],
+    before_write: impl FnOnce(),
+) -> Result<(), String> {
     let parent = path
         .parent()
         .ok_or_else(|| "Destination path has no parent directory.".to_string())?;
@@ -75,7 +85,7 @@ pub(crate) fn write_if_changed_with(
         write_result?;
     }
 
-    Ok(true)
+    Ok(())
 }
 
 pub(crate) fn path_file_stem(path: &Path, fallback: &str) -> String {

@@ -1,5 +1,5 @@
 //! [INPUT]: 依赖 native 各领域公开/测试边界、临时文件系统与纯协议构造器
-//! [OUTPUT]: 提供跨 library、agent、publishing、resources 等原生契约的集成回归覆盖
+//! [OUTPUT]: 提供索引增量与全量字节对照、文稿与版本重载以及跨 library、agent、publishing、resources 等原生契约的集成回归覆盖
 //! [POS]: native composition 的跨领域测试入口；模块内单一职责测试优先留在各自文件
 //! [PROTOCOL]: 变更时更新此头部，然后检查 AGENTS.md
 use crate::library::trash::{
@@ -1273,4 +1273,221 @@ fn sample_project() -> WritingProject {
             }],
         }),
     }
+}
+
+fn index_version(n: usize) -> SheetVersion {
+    SheetVersion {
+        id: format!("version-{n}"),
+        title: format!("历史版本 {n}"),
+        body: format!("# 标题 {n}\n\n中文、emoji 📝、引号 \"、路径 \\、换行\n末尾空格  "),
+        created_at: "2026-07-29T12:00:00.000Z".into(),
+        word_count: 20,
+        source: ["manual", "ai", "restore"][n % 3].into(),
+        reason: "历史快照".into(),
+    }
+}
+
+fn apply_index_batch(
+    root: &std::path::Path,
+    batch: serde_json::Value,
+) -> Result<Option<String>, String> {
+    crate::library::sync_library_metadata_to_path(root, serde_json::from_value(batch).unwrap())
+}
+
+#[test]
+fn metadata_batch_matches_full_index_and_reloads_all_markdown_and_versions() -> Result<(), String> {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let mut project = sample_project();
+    project.sheets = (0..3)
+        .map(|i| {
+            let mut sheet = sample_sheet();
+            sheet.id = format!("sheet-{i}");
+            sheet.title = format!("测试文稿{i}");
+            sheet.body = format!("# 测试文稿{i}\n\n原始内容 {i}");
+            sheet.versions = (0..20).map(|n| index_version(i * 100 + n)).collect();
+            sheet
+        })
+        .collect();
+    save_library_to_path(root.to_owned(), vec![project.clone()])?;
+    let index = root.join(".loby/library.json");
+    let baseline = fs::read(&index).unwrap();
+    let mut base = apply_index_batch(
+        root,
+        serde_json::json!({"kind":"full","projects":[project]}),
+    )?
+    .unwrap();
+    assert_eq!(fs::read(&index).unwrap(), baseline);
+
+    for round in 0..4 {
+        let mut changes = Vec::new();
+        for i in [0, 2] {
+            let sheet = &mut project.sheets[i];
+            sheet.body = format!("# 测试文稿{i}\n\n新内容 {i}-{round} 📝");
+            sheet.updated_at = format!("2026-07-29T12:00:0{round}.000Z");
+            sheet
+                .versions
+                .insert(0, index_version(1000 + round * 10 + i));
+            sheet.versions.truncate(20);
+            sheet.favorite = round % 2 == 0;
+            sheet.pinned = !sheet.favorite;
+            project.updated_at = sheet.updated_at.clone();
+            save_document_to_path(
+                root.to_owned(),
+                DocumentProjectContext {
+                    id: project.id.clone(),
+                    title: project.title.clone(),
+                    groups: project.groups.clone(),
+                },
+                sheet.clone(),
+                (round + 1) as u64,
+            )?;
+            changes.push(serde_json::json!({"projectIndex":0,"projectId":project.id,"projectUpdatedAt":project.updated_at,"sheetIndex":i,"sheet":sheet}));
+        }
+        let folder = root.join("projects/项目/正文");
+        let markdown = || {
+            (0..3)
+                .map(|i| fs::read(folder.join(format!("测试文稿{i}.md"))).unwrap())
+                .collect::<Vec<_>>()
+        };
+        let before = markdown();
+        base = apply_index_batch(
+            root,
+            serde_json::json!({"kind":"patch","base":base,"changes":changes}),
+        )?
+        .unwrap();
+        assert_eq!(markdown(), before);
+        let mut expected = project.clone();
+        for sheet in &mut expected.sheets {
+            sheet.body.clear();
+        }
+        assert_eq!(
+            fs::read(&index).unwrap(),
+            serde_json::to_vec_pretty(&[expected]).unwrap()
+        );
+        let loaded = load_library_from_path(root.to_owned())?;
+        let saved = loaded.iter().find(|p| p.id == project.id).unwrap();
+        for original in &project.sheets {
+            let restored = saved.sheets.iter().find(|s| s.id == original.id).unwrap();
+            assert_eq!(restored.body, original.body);
+            assert_eq!(
+                serde_json::to_value(&restored.versions).unwrap(),
+                serde_json::to_value(&original.versions).unwrap()
+            );
+        }
+    }
+    let stamp = fs::metadata(&index).unwrap().modified().unwrap();
+    assert_eq!(
+        apply_index_batch(
+            root,
+            serde_json::json!({"kind":"patch","base":base,"changes":[]})
+        )?,
+        Some(base)
+    );
+    assert_eq!(fs::metadata(&index).unwrap().modified().unwrap(), stamp);
+    Ok(())
+}
+
+#[test]
+fn metadata_batch_rejects_stale_or_conflicting_writes() -> Result<(), String> {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let mut project = sample_project();
+    project.sheets[0].versions.push(index_version(1));
+    let index = root.join(".loby/library.json");
+    let empty = serde_json::json!({"kind":"patch","base":"missing","changes":[]});
+    assert_eq!(apply_index_batch(root, empty)?, None);
+    assert!(!index.exists());
+    let base = apply_index_batch(
+        root,
+        serde_json::json!({"kind":"full","projects":[project]}),
+    )?
+    .unwrap();
+    let original = fs::read(&index).unwrap();
+    let valid = serde_json::json!({"projectIndex":0,"projectId":project.id,"sheetIndex":0,"projectUpdatedAt":"later","sheet":project.sheets[0]});
+    for (field, value) in [
+        ("projectId", serde_json::json!("wrong")),
+        ("projectIndex", serde_json::json!(4)),
+        ("sheetIndex", serde_json::json!(5)),
+    ] {
+        let mut wrong = valid.clone();
+        wrong[field] = value;
+        assert_eq!(
+            apply_index_batch(
+                root,
+                serde_json::json!({"kind":"patch","base":base,"changes":[wrong]})
+            )?,
+            None
+        );
+    }
+    let mut wrong = valid.clone();
+    wrong["sheet"]["id"] = serde_json::json!("wrong");
+    for changes in [vec![wrong], vec![valid.clone(), valid.clone()]] {
+        assert_eq!(
+            apply_index_batch(
+                root,
+                serde_json::json!({"kind":"patch","base":base,"changes":changes})
+            )?,
+            None
+        );
+    }
+    assert_eq!(
+        apply_index_batch(
+            root,
+            serde_json::json!({"kind":"patch","base":"stale","changes":[valid]})
+        )?,
+        None
+    );
+    let mut lost = valid.clone();
+    lost["sheet"]["versions"] = serde_json::json!([]);
+    assert!(apply_index_batch(
+        root,
+        serde_json::json!({"kind":"patch","base":base,"changes":[lost]})
+    )
+    .is_err());
+    assert!(apply_index_batch(root, serde_json::json!({"kind":"full","projects":[]})).is_err());
+    project.sheets[0].versions[0].body = "旧快照错误回写".into();
+    assert!(apply_index_batch(
+        root,
+        serde_json::json!({"kind":"full","projects":[project]})
+    )
+    .is_err());
+    assert_eq!(fs::read(&index).unwrap(), original);
+    fs::write(&index, b"broken").unwrap();
+    assert!(apply_index_batch(
+        root,
+        serde_json::json!({"kind":"full","projects":[project]})
+    )
+    .is_err());
+    assert_eq!(fs::read(&index).unwrap(), b"broken");
+    Ok(())
+}
+
+#[test]
+fn metadata_batch_accepts_a_complete_new_window_after_retry() -> Result<(), String> {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let mut project = sample_project();
+    project.sheets[0].versions.push(index_version(1));
+    save_library_metadata_to_path(root.to_owned(), vec![project.clone()])?;
+    project.sheets[0].versions = (2..22)
+        .rev()
+        .map(|n| {
+            let mut version = index_version(n);
+            version.created_at = format!("2026-08-01T12:00:{n:02}.000Z");
+            version
+        })
+        .collect();
+    apply_index_batch(
+        root,
+        serde_json::json!({"kind":"full","projects":[project]}),
+    )?
+    .unwrap();
+    let index: serde_json::Value =
+        serde_json::from_slice(&fs::read(root.join(".loby/library.json")).unwrap()).unwrap();
+    assert_eq!(
+        index[0]["sheets"][0]["versions"],
+        serde_json::json!(project.sheets[0].versions)
+    );
+    Ok(())
 }

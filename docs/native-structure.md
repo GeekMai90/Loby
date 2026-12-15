@@ -41,6 +41,7 @@ src-tauri/src/
   library/
     active_library.rs     桌面端与 CLI 共享的活动写作库定位文件
     project_metadata.rs    project.toml 与顺序恢复
+    metadata_batch.rs      已确认索引上的增量元数据合并与历史连续性检查
     save.rs                整库结构、单文稿 revision、metadata-only index 与稳定 ID 路径索引保存
     scan.rs                folder-first 扫描
     trash.rs               回收、恢复与永久删除

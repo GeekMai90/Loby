@@ -1,6 +1,6 @@
 /**
  * [INPUT]: 依赖 Tauri API、shared 公共契约、写作库模块、AI 助手模块
- * [OUTPUT]: 对外提供写作库选择/校验/空目录初始化/加载、项目分组文件夹改名与文稿迁移、Tantivy 全文搜索索引的全量建立/路径级增量同步/查询适配、整库与单文稿 revision 保存、按稳定文稿 ID 解析真实 Markdown 路径、重建报告、惰性对话草稿过滤、活动/偏好/回收站、批量文稿回收、项目资源与本地或远程图片预览等 native 适配能力
+ * [OUTPUT]: 对外提供写作库选择/校验/空目录初始化/加载、项目分组文件夹改名与文稿迁移、Tantivy 全文搜索索引的全量建立/路径级增量同步/查询适配、整库、索引批次与单文稿 revision 保存、按稳定文稿 ID 解析真实 Markdown 路径、重建报告、惰性对话草稿过滤、活动/偏好/回收站、批量文稿回收、项目资源与本地或远程图片预览等 native 适配能力
  * [POS]: 写作库 feature 的领域模型边界，集中 写作库 规则、数据转换与外部契约
  * [PROTOCOL]: 变更时更新此头部，然后检查 AGENTS.md
  */
@@ -20,6 +20,7 @@ import type {
   WritingSheet,
 } from "@/shared/types";
 import { rewriteProjectsForCentralImageLibrary } from "@/features/library/model/imageAssets";
+import { createMetadataWriter } from "@/features/library/model/libraryMetadata";
 import { isDesktopLibraryPath } from "@/features/library/model/libraryRegistry";
 import { normalizeQuickPromptStore } from "@/features/assistant/model/quickPrompts";
 
@@ -218,18 +219,16 @@ export async function saveDocument({
   });
 }
 
-export async function saveProjectMetadata(projects: WritingProject[], libraryPath?: string): Promise<string> {
-  const path = libraryPath || "browser://libraries/default";
-  if (!isTauriRuntime() || !isDesktopLibraryPath(path)) {
-    localStorage.setItem(browserStorageKey(STORAGE_KEY, path), JSON.stringify(projects));
-    return path;
-  }
-
-  const metadataProjects = projects.map((project) => ({
-    ...project,
-    sheets: project.sheets.map((sheet) => ({ ...sheet, body: "" })),
-  }));
-  return invoke<string>("save_library_metadata_at", { path, projects: metadataProjects });
+export function createProjectMetadataSaver() {
+  const writeIndex = createMetadataWriter((path, batch) => invoke<string | null>("sync_library_metadata_at", { path, batch }));
+  return async (projects: WritingProject[], libraryPath?: string): Promise<string> => {
+    const path = libraryPath || "browser://libraries/default";
+    if (!isTauriRuntime() || !isDesktopLibraryPath(path)) {
+      localStorage.setItem(browserStorageKey(STORAGE_KEY, path), JSON.stringify(projects));
+      return path;
+    }
+    return writeIndex(projects, path);
+  };
 }
 
 export async function loadWritingActivity(path: string): Promise<unknown> {

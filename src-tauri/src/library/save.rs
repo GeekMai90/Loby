@@ -1,5 +1,5 @@
 //! [INPUT]: 依赖 library scan/group 规则、fs_paths/markdown/project_paths 安全写入能力、写作库 models 与 std fs/time
-//! [OUTPUT]: 向 crate 提供基于缓存路径索引的整库/单文稿 revision 保存、项目分组文件夹改名与文稿迁移、内部改名登记、metadata-only index、unix_timestamp 及按文稿 ID 查找现有 Markdown 的能力
+//! [OUTPUT]: 向 crate 提供基于缓存路径索引的整库/单文稿 revision 保存、项目分组文件夹改名与文稿迁移、内部改名登记、索引合并共享的写锁与落盘字节、unix_timestamp 及按文稿 ID 查找现有 Markdown 的能力
 //! [POS]: 本地写作库的安全保存边界，高频正文只原子写入目标 Markdown；标题改名先登记源/目标路径，避免 watcher 把内部移动误报为外部刷新
 //! [PROTOCOL]: 变更时更新此头部，然后检查 AGENTS.md
 use super::scan::{note_group_from_folder, project_group_from_folder};
@@ -29,7 +29,7 @@ fn sheet_path_cache() -> &'static Mutex<SheetPathCache> {
     CACHE.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
-fn library_write_lock() -> &'static Mutex<()> {
+pub(super) fn library_write_lock() -> &'static Mutex<()> {
     static LOCK: OnceLock<Mutex<()>> = OnceLock::new();
     LOCK.get_or_init(|| Mutex::new(()))
 }
@@ -165,10 +165,13 @@ fn save_inbox_project(
 }
 
 pub(super) fn write_library_index(root: &Path, projects: &[WritingProject]) -> Result<(), String> {
-    write_owned_library_index(root, projects.to_vec())
+    write_owned_library_index(root, projects.to_vec()).map(drop)
 }
 
-fn write_owned_library_index(root: &Path, mut projects: Vec<WritingProject>) -> Result<(), String> {
+pub(super) fn write_owned_library_index(
+    root: &Path,
+    mut projects: Vec<WritingProject>,
+) -> Result<String, String> {
     fs::create_dir_all(root.join(".loby")).map_err(|error| error.to_string())?;
     for sheet in projects
         .iter_mut()
@@ -177,8 +180,8 @@ fn write_owned_library_index(root: &Path, mut projects: Vec<WritingProject>) -> 
         sheet.body.clear();
     }
     let index = serde_json::to_string_pretty(&projects).map_err(|error| error.to_string())?;
-    write_if_changed(&root.join(".loby").join("library.json"), index)?;
-    Ok(())
+    write_if_changed(&root.join(".loby").join("library.json"), &index)?;
+    Ok(index)
 }
 
 fn save_notes_project(
