@@ -1,5 +1,5 @@
 //! [INPUT]: 依赖 serde/serde_json 与 BTreeMap，承接前端 camelCase command/event payload
-//! [OUTPUT]: 向 crate 提供含文稿收藏与置顶状态且无文稿系统状态的写作库契约、单文稿保存回执、带输入指纹的发布记录、Agent Skill 诊断、含 Provider 能力声明和图片服务偏好的 runtime、带封闭 kind/sequence/权威生命周期的 Agent 事件及 publishing 等跨领域受控契约
+//! [OUTPUT]: 向 crate 提供默认完整文稿、允许索引借用原始 JSON 的 WritingProject，含文稿收藏与置顶状态且无文稿系统状态的写作库契约、单文稿保存回执、带输入指纹的发布记录、Agent Skill 诊断、含 Provider 能力声明和图片服务偏好的 runtime、带封闭 kind/sequence/权威生命周期的 Agent 事件及 publishing 等跨领域受控契约
 //! [POS]: native 共享基础层，为多个领域提供序列化、路径、Markdown 或系统能力
 //! [PROTOCOL]: 变更时更新此头部，然后检查 AGENTS.md
 use serde::{Deserialize, Serialize};
@@ -236,7 +236,7 @@ fn default_project_goal_unit() -> String {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub(crate) struct WritingProject {
+pub(crate) struct WritingProject<S = WritingSheet> {
     pub(crate) id: String,
     pub(crate) title: String,
     #[serde(default)]
@@ -248,7 +248,7 @@ pub(crate) struct WritingProject {
     pub(crate) project_goal: ProjectGoal,
     #[serde(default)]
     pub(crate) groups: Vec<ProjectGroup>,
-    pub(crate) sheets: Vec<WritingSheet>,
+    pub(crate) sheets: Vec<S>,
     pub(crate) updated_at: String,
     #[serde(default)]
     pub(crate) document_property_definitions: Vec<DocumentPropertyDefinition>,

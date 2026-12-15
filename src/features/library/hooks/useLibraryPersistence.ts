@@ -1,6 +1,6 @@
 /**
  * [INPUT]: 依赖 Tauri API、React 运行时、AI 助手模块、写作库模块、shared 公共契约与文件管理器平台文案
- * [OUTPUT]: 对外提供 useLibraryPersistence，包括并行恢复、dirty document 队列、全文搜索索引的保存/外部变更同步、外部刷新时的本地快照保护、手动文稿立即保存、已有或空写作文件夹切换、按平台命名的文件管理器定位与关闭前落盘
+ * [OUTPUT]: 对外提供 useLibraryPersistence，包括并行恢复、dirty document 队列、按已确认快照增量传输索引、全文搜索索引的保存/外部变更同步、外部刷新时的本地快照保护、手动文稿立即保存、已有或空写作文件夹切换、按平台命名的文件管理器定位与关闭前落盘
  * [POS]: 写作库 feature 的 React 协调边界，封装启动恢复、持久状态、副作用与用户动作；外部扫描不得用较旧磁盘正文覆盖尚未完成的编辑器输入
  * [PROTOCOL]: 变更时更新此头部，然后检查 AGENTS.md
  */
@@ -21,6 +21,7 @@ import {
   chooseLibraryMoveDestination,
   chooseLibraryFolder,
   createLibraryDirectory,
+  createProjectMetadataSaver,
   ensureSearchIndex,
   getDefaultLibrariesPath,
   loadConversations,
@@ -30,7 +31,6 @@ import {
   prepareLibraryDirectory,
   rebuildProjectIndex,
   revealLocalPath,
-  saveProjectMetadata,
   saveProjects,
   updateSearchIndexPaths,
   type LibraryRebuildProgress,
@@ -132,6 +132,7 @@ export function useLibraryPersistence({
   }));
   const refreshLibraryFromExternalChangeRef = useRef<(paths: string[]) => void>(() => {});
   const previousProjectsRef = useRef(projects);
+  const latestQueuedProjectsRef = useRef({ projects, libraryPath });
   const documentRevisionsRef = useRef(new Map<string, number>());
   const latestDocumentSnapshotsRef = useRef(new Map<string, PendingDocumentSnapshot>());
   const documentSaveQueueRef = useRef<DocumentSaveCoordinator | null>(null);
@@ -165,6 +166,7 @@ export function useLibraryPersistence({
   }
 
   if (metadataSaveQueueRef.current === null) {
+    const saveProjectMetadata = createProjectMetadataSaver();
     metadataSaveQueueRef.current = new LibrarySaveCoordinator({
       delayMs: LIBRARY_METADATA_SAVE_DEBOUNCE_MS,
       persist: (nextProjects, nextLibraryPath) =>
@@ -185,7 +187,10 @@ export function useLibraryPersistence({
       persist: async (nextProjects, nextLibraryPath) => {
         await documentSaveQueueRef.current?.flush();
         await metadataSaveQueueRef.current?.flush();
-        return saveProjects(materializePendingDocumentSnapshots(nextProjects, nextLibraryPath), nextLibraryPath);
+        // 等待正文与索引落盘时可能已有新的手动版本，结构任务不可再写回排队时的旧文稿。
+        const latest = latestQueuedProjectsRef.current;
+        const snapshot = latest.libraryPath === nextLibraryPath ? latest.projects : nextProjects;
+        return saveProjects(materializePendingDocumentSnapshots(snapshot, nextLibraryPath), nextLibraryPath);
       },
       onSaveStart: () => {
         ignoreFileEventsUntilRef.current = Date.now() + 1200;
@@ -304,6 +309,7 @@ export function useLibraryPersistence({
       return;
     }
     if (!libraryPath) return;
+    latestQueuedProjectsRef.current = { projects, libraryPath };
     const documentChange = detectSingleDocumentChange(previousProjects, projects);
     if (documentChange) {
       const revisionKey = documentRevisionKey(libraryPath, documentChange.sheet.id);
@@ -645,6 +651,7 @@ export function useLibraryPersistence({
 
   async function persistDocumentImmediately(project: WritingProject, sheet: WritingSheet, nextProjects: WritingProject[]) {
     if (!libraryPath) throw new Error("当前没有可用的写作文件夹。");
+    latestQueuedProjectsRef.current = { projects: nextProjects, libraryPath };
     scheduleDocumentSave(project, sheet, () => sheet.body, sheet.updatedAt);
     metadataSaveQueueRef.current?.schedule({ projects: nextProjects, libraryPath });
     await flushPendingWrites();
@@ -719,6 +726,7 @@ export function useLibraryPersistence({
     if (!isDesktopLibraryPath(libraryPath)) return;
 
     try {
+      await metadataSaveQueueRef.current?.flush();
       const result = await rebuildProjectIndex(libraryPath);
       const normalizedProjects = normalizeProjects(result.projects);
       const reconciledProjects = materializePendingDocumentSnapshots(normalizedProjects, libraryPath);

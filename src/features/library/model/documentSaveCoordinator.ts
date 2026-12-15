@@ -1,10 +1,11 @@
 /**
- * [INPUT]: 依赖 shared 写作文稿契约与写作库 persistence 的单文稿保存边界
+ * [INPUT]: 依赖 libraryMetadata 项目等价规则、shared 写作文稿契约与写作库 persistence 的单文稿保存边界
  * [OUTPUT]: 对外提供 DocumentSaveRequest、保存失败自动重试的 DocumentSaveCoordinator、单文稿变更识别与待提交正文合并
  * [POS]: 写作库高频持久化协调器，以文稿为粒度维护 revision、持久 Text 读取器、idle/max-delay/retry 定时器和全局串行写入
  * [PROTOCOL]: 变更时更新此头部，然后检查 AGENTS.md
  */
 import type { WritingProject, WritingSheet } from "@/shared/types";
+import { sameProjectMetadata } from "@/features/library/model/libraryMetadata";
 import { saveDocument, type DocumentProjectContext, type DocumentSaveReceipt } from "@/features/library/model/persistence";
 
 export interface DocumentSaveRequest {
@@ -258,15 +259,6 @@ export function materializeDocumentSnapshots(projects: WritingProject[], snapsho
     return projectChanged ? { ...project, sheets } : project;
   });
   return changed ? materialized : projects;
-}
-
-function sameProjectMetadata(previous: WritingProject, current: WritingProject): boolean {
-  const keys = new Set([...Object.keys(previous), ...Object.keys(current)]);
-  for (const key of keys) {
-    if (key === "sheets" || key === "updatedAt") continue;
-    if (!Object.is(previous[key as keyof WritingProject], current[key as keyof WritingProject])) return false;
-  }
-  return true;
 }
 
 function documentSaveKey(libraryPath: string, sheetId: string): string {

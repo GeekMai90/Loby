@@ -7,6 +7,7 @@ loby-welcome-cover.webp - 首次创建写作库时随内置“落笔指南”写
  active_library.rs - 桌面端与 CLI 共享的活动写作库定位文件，成功加载和移动后原子维护真实路径
 document_id.rs - 26 位 Base32 文稿身份、重建索引迁移记录与本地引用修复
 project_metadata.rs - project.toml 项目元数据、文稿收藏/置顶索引、项目级新文稿目标默认值、自定义属性、非敏感发布目标绑定、顺序恢复与旧文稿归档状态迁移，不承载应用级目标参数或凭证
+metadata_batch.rs - sync_library_metadata_at 的完整与增量批次，写锁内校验索引长度、CRC32、位置、身份和历史连续性，借用未变文稿的原始 JSON，沿用全量索引格式
 save.rs - Markdown、项目元数据与 metadata-only index 保存，高频正文按文稿 revision 原子写入并复用进程内稳定 ID 路径索引；标题改名在移动前登记源/目标内部路径，结构保存不通过模型差异清扫文件
 scan.rs - 确定性的 folder-first 写作库扫描，恢复文稿收藏与置顶元数据，并把旧 `status: 已归档` 单向收敛为 `archivedAt`
 trash.rs - 项目、文稿与图片的回收、恢复和永久删除

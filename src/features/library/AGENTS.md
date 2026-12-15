@@ -49,6 +49,12 @@ constants/ - 项目外观与字段稳定配置
 
 `model/documentSaveCoordinator.ts` 是高频正文持久化边界：每篇文稿独立维护 revision、idle debounce 与最大 dirty age，多文稿共享串行 writer；普通正文更新不得退回整库 IPC，结构变化仍由 `LibrarySaveCoordinator` 全量保存并在切库、关闭、重建前统一 flush。
 
+`model/libraryMetadata.ts` 对同路径最后一次成功的不可变项目快照求差，按项目与文稿位置、稳定 ID 和分组限定批次。只清空当前正文，历史正文完整发送。`model/persistence.ts` 为每个索引队列建立独立 writer；首次、结构变化或原生返回基线失效时传完整索引，IPC 异常保留待写快照。浏览器仍保存完整正文。
+
+`hooks/useLibraryPersistence.test.ts` 挂载生产保存 hook，验证结构任务排队期间的立即手动版本、后续输入与索引写回顺序。
+
+`model/libraryMetadata.test.ts` 通过生产队列和 IPC 替身验证跨项目合并、写入期间的新请求、失败重试、结构与跨库回退及浏览器兼容。
+
 正文、metadata 与结构保存失败后必须保留最新请求并自动重试，新 revision 或结构快照只可替代旧请求、不可让失败任务静默消失；关闭、切库和更新安装的显式 flush 仍应在失败时阻止边界继续。文件管理器显示、默认应用打开、废纸篓和资源清理等会读取或移动 Markdown 的动作必须经过统一 flush/立即保存边界，禁止直接拿延迟 React `projects` 快照整库写盘；立即整库保存也必须覆盖合并尚在队列中的编辑器快照。
 
 历史版本是有界的作者检查点，不等同于逐键自动保存。覆盖性排版、查找替换、AI 修改与恢复操作继续在动作前建立保护快照；用户主动 `⌘S` 则以当前写作库内每篇文稿的上次手动版本为基线，在正文变化或启用的中文排版规则能产生变化时记录当前保存结果，最多保留 20 项。只有正文与排版结果都不变才跳过版本；文稿正文与包含版本的 metadata 必须在同一手动保存边界立即 flush，不能只更新 React 状态。

@@ -2460,6 +2460,7 @@ version = "0.6.2"
 dependencies = [
  "base64 0.22.1",
  "block2",
+ "crc32fast",
  "dirs",
  "dom_query",
  "hmac",

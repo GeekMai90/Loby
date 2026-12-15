@@ -23,7 +23,7 @@ Loby 在前端状态中维护完整写作库模型。编辑器按键和 AI strea
 - 渲染内容未变化时跳过写入；
 - macOS/Linux 对已变化的受管文件使用目标目录内已 sync 临时文件，再 rename 替换。
 
-当前继续使用完整写作库 command 契约。未来引入增量 dirty-project/dirty-sheet command 时，必须另做兼容与集成测试。
+保留完整写作库与原 metadata command。桌面索引队列通过 `sync_library_metadata_at` 提交完整或增量批次，基线是同路径上次成功写入的项目快照与磁盘索引指纹。索引重建与保存共用写锁。传输按文稿增量合并，磁盘格式和替换策略保持不变。
 
 ## 影响
 

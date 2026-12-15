@@ -4,6 +4,10 @@ All notable changes to Loby should be recorded here.
 
 This project uses a pragmatic changelog format while it is still pre-release.
 
+## 未发布
+
+- 优化大型写作库停笔后的索引保存，首次同步后只传输变化文稿的元数据和历史版本。保存时检查历史连续性，避免较早排队的结构快照覆盖新版本。现有 Markdown 和索引格式保持兼容。
+
 ## 0.6.2 - 2026-12-08
 
 - 升级 macOS 正式版构建环境至 `macos-26`（链接 macOS 26 SDK，`minos` 保持 11.0 兼容），修复正式版在 macOS 26 上窗口左上角红绿灯按钮退回旧版小尺寸且与工具栏图标未对齐的问题。

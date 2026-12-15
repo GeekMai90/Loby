@@ -1,10 +1,11 @@
 //! [INPUT]: 依赖 library 子模块、写作库 models、std fs/path 与用户 Documents 目录解析
-//! [OUTPUT]: 向 crate 提供写作库创建/校验/空目录初始化/加载、整库与单文稿 revision 保存、项目分组文件夹改名与文稿迁移、按文稿 ID 解析真实 Markdown 路径、重建索引、Base32 文稿公开 ID、含收藏与置顶元数据的偏好/回收站/监听/写作活动与系统项目常量
+//! [OUTPUT]: 向 crate 提供写作库创建/校验/空目录初始化/加载、整库、索引批次与单文稿 revision 保存、项目分组文件夹改名与文稿迁移、按文稿 ID 解析真实 Markdown 路径、重建索引、Base32 文稿公开 ID、含收藏与置顶元数据的偏好/回收站/监听/写作活动与系统项目常量
 //! [POS]: 本地写作库领域，封装扫描、保存、偏好、活动记录、监听与回收站
 //! [PROTOCOL]: 变更时更新此头部，然后检查 AGENTS.md
 mod active_library;
 mod document_id;
 pub(crate) mod library_preferences_store;
+mod metadata_batch;
 mod project_metadata;
 mod save;
 mod scan;
@@ -20,6 +21,7 @@ use crate::models::{
 #[cfg(test)]
 pub(crate) use document_id::canonical_sheet_id_from_uuid_bytes;
 pub(crate) use document_id::sheet_public_id;
+pub(crate) use metadata_batch::{sync_library_metadata_to_path, MetadataBatch};
 use save::write_library_index;
 pub(crate) use save::{
     move_project_group_files_to_default_at, rename_project_group_folder_at, save_document_to_path,
@@ -213,6 +215,9 @@ pub(crate) fn rebuild_library_index_at(root: PathBuf) -> Result<Vec<WritingProje
     fs::create_dir_all(root.join("notes")).map_err(|error| error.to_string())?;
     fs::create_dir_all(root.join("projects")).map_err(|error| error.to_string())?;
 
+    let _guard = save::library_write_lock()
+        .lock()
+        .map_err(|error| error.to_string())?;
     let indexed_projects = load_library_index(&root)?;
     let projects = scan_local_first_library(&root, &indexed_projects)?;
     write_library_index(&root, &projects)?;
@@ -245,6 +250,9 @@ fn rebuild_library_index_with_id_repair_at(root: PathBuf) -> Result<LibraryRebui
     fs::create_dir_all(root.join("notes")).map_err(|error| error.to_string())?;
     fs::create_dir_all(root.join("projects")).map_err(|error| error.to_string())?;
 
+    let _guard = save::library_write_lock()
+        .lock()
+        .map_err(|error| error.to_string())?;
     let indexed_projects = load_library_index(&root)?;
     let (projects, id_changes) = scan_local_first_library_repairing_ids(&root, &indexed_projects)?;
     document_id::migrate_known_sheet_references(&root, &id_changes)?;
@@ -362,6 +370,18 @@ pub(crate) async fn save_library_metadata_at(
 ) -> Result<String, String> {
     tauri::async_runtime::spawn_blocking(move || {
         save_library_metadata_to_path(PathBuf::from(path), projects)
+    })
+    .await
+    .map_err(|error| error.to_string())?
+}
+
+#[tauri::command]
+pub(crate) async fn sync_library_metadata_at(
+    path: String,
+    batch: MetadataBatch,
+) -> Result<Option<String>, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        sync_library_metadata_to_path(Path::new(&path), batch)
     })
     .await
     .map_err(|error| error.to_string())?
