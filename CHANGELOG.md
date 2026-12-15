@@ -4,9 +4,11 @@ All notable changes to Loby should be recorded here.
 
 This project uses a pragmatic changelog format while it is still pre-release.
 
-## 未发布
+## 0.6.3 - 2026-12-15
 
-- 优化大型写作库停笔后的索引保存，首次同步后只传输变化文稿的元数据和历史版本。保存时检查历史连续性，避免较早排队的结构快照覆盖新版本。现有 Markdown 和索引格式保持兼容。
+- 优化停笔后的自动保存，减少文稿和历史版本较多时的界面卡顿。
+- 修复连续编辑或手动保存时，较早排队的保存任务可能覆盖新版本的问题。保存索引时会检查历史版本是否完整，发现冲突会保留原索引并提示保存失败。
+- 现有写作库无需迁移，Markdown 格式和每篇文稿保留 20 个历史版本的规则不变。
 
 ## 0.6.2 - 2026-12-08
 
