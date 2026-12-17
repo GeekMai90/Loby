@@ -1,6 +1,6 @@
 /**
  * [INPUT]: 依赖 Vitest、happy-dom、公众号主题 registry 与公众号渲染/剪贴板适配器
- * [OUTPUT]: 验证公众号主题 HTML、列表兼容性、主题变换安全边界、原生摘要/标题前序与 DOM 选区富文本复制，以及草稿 API 空白实体化
+ * [OUTPUT]: 验证预览解析复用与隔离、公众号主题 HTML、列表兼容性、主题变换安全边界、原生摘要/标题前序与 DOM 选区富文本复制，以及草稿 API 空白实体化
  * [POS]: publishing model 的公众号渲染回归边界，分别保护预览、草稿 API 与复制渠道的最终 HTML 契约
  * [PROTOCOL]: 变更时更新此头部，然后检查 AGENTS.md
  */
@@ -20,13 +20,15 @@ vi.mock("@/features/publishing/model/api", () => ({
 }));
 
 import {
+  createWechatPreviewParser,
   copyWechatArticleToClipboard,
   copyWechatHtml,
   prepareWechatClipboardHtml,
   prepareWechatDraftHtml,
   renderWechatArticle,
 } from "@/features/publishing/model/wechatRenderer";
-import { getWechatTheme } from "@/features/publishing/model/wechatThemes";
+import { renderMarkdownHtml } from "@/features/publishing/model/export";
+import { WECHAT_THEMES, getWechatTheme } from "@/features/publishing/model/wechatThemes";
 
 const ARTICLE = `# 用 AI 打磨公众号主题
 
@@ -55,6 +57,54 @@ const ARTICLE = `# 用 AI 打磨公众号主题
 const theme = "loby";
 \`\`\`
 `;
+
+describe("公众号预览解析", () => {
+  it("仅解析一次，逐主题保持排版、复制和草稿 HTML 一致", async () => {
+    const parse = vi.fn(renderMarkdownHtml);
+    const preview = createWechatPreviewParser(parse);
+    const markdown = ARTICLE + "\n\n**有标点。**后面 [^a]\n\n[^a]: 注释";
+    for (const theme of WECHAT_THEMES) {
+      const input = { title: "标题", markdown, themeId: theme.id, theme, date: "2026-12-17", tags: [theme.name] };
+      const actual = await renderWechatArticle(input, preview);
+      const expected = await renderWechatArticle(input);
+      expect(actual).toEqual(expected);
+      expect(prepareWechatClipboardHtml(actual.html)).toBe(prepareWechatClipboardHtml(expected.html));
+      expect(prepareWechatDraftHtml(actual.html)).toBe(prepareWechatDraftHtml(expected.html));
+    }
+    expect(parse).toHaveBeenCalledTimes(1);
+  });
+
+  it("正文或图片变化、切回旧文稿及新会话均重新解析", async () => {
+    const parse = vi.fn(renderMarkdownHtml);
+    const preview = createWechatPreviewParser(parse);
+    const first = "正文\n\n![封面](https://example.com/1.png)";
+    const changed = first.replace("1.png", "2.png");
+    for (const markdown of [first, changed, changed + "新内容", first]) {
+      expect(await preview(markdown)).toBe(await renderMarkdownHtml(markdown));
+    }
+    await createWechatPreviewParser(parse)(first);
+    expect(parse).toHaveBeenCalledTimes(5);
+  });
+
+  it("共享进行中的解析，失败后可重试，旧失败不会驱逐新结果", async () => {
+    let fail!: (error: Error) => void;
+    const old = new Promise<string>((_, reject) => {
+      fail = reject;
+    });
+    const parse = vi.fn(async (value: string) => value).mockReturnValueOnce(old);
+    const preview = createWechatPreviewParser(parse);
+    const pending = preview("旧");
+    expect(preview("旧")).toBe(pending);
+    const current = preview("新");
+    fail(new Error("过期"));
+    await expect(pending).rejects.toThrow("过期");
+    expect(preview("新")).toBe(current);
+    parse.mockRejectedValueOnce(new Error("失败"));
+    await expect(preview("重试")).rejects.toThrow("失败");
+    await expect(preview("重试")).resolves.toBe("重试");
+    expect(parse).toHaveBeenCalledTimes(4);
+  });
+});
 
 describe("wechat renderer", () => {
   afterEach(() => {

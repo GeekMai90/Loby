@@ -1,6 +1,6 @@
 /**
  * [INPUT]: 依赖 Markdown HTML renderer、公众号主题 registry/兼容检查、Tauri 原生剪贴板 command 与浏览器 Clipboard API
- * [OUTPUT]: 对外提供 WechatRenderInput、WechatRenderResult、WechatArticleClipboardInput、renderWechatArticle、copyWechatHtml、copyWechatArticleToClipboard、prepareWechatClipboardHtml、prepareWechatDraftHtml
+ * [OUTPUT]: 对外提供 WechatRenderInput、WechatRenderResult、WechatArticleClipboardInput、createWechatPreviewParser、renderWechatArticle、copyWechatHtml、copyWechatArticleToClipboard、prepareWechatClipboardHtml、prepareWechatDraftHtml
  * [POS]: 公众号文章的确定性 HTML 渲染与渠道适配边界，把主题 manifest 与非交互内容投影为可复制或可经草稿 API 发布的内容
  * [PROTOCOL]: 变更时更新此头部，然后检查 AGENTS.md
  */
@@ -57,9 +57,24 @@ const REMOVED_ELEMENTS = "script,style,iframe,object,embed,link,meta,base,input"
 const UNWRAPPED_ELEMENTS = "form,button,textarea,select";
 const SAFE_DEGRADABLE_MARKER_PROPERTIES = new Set(["color", "font-family", "font-size", "font-style", "font-variant", "font-weight"]);
 
-export async function renderWechatArticle(input: WechatRenderInput): Promise<WechatRenderResult> {
+// 每个预览会话只保留最近一次图片替换后的 Markdown 和无主题 HTML，不共享可变 DOM。
+export function createWechatPreviewParser(parse = renderMarkdownHtml) {
+  let last: { markdown: string; html: Promise<string> } | undefined;
+  return (markdown: string) => {
+    if (last?.markdown === markdown) return last.html;
+    const html = parse(markdown);
+    last = { markdown, html };
+    void html.catch(() => {
+      // 旧请求迟到的失败不能清掉新文稿的结果。
+      if (last?.html === html) last = undefined;
+    });
+    return html;
+  };
+}
+
+export async function renderWechatArticle(input: WechatRenderInput, parse = renderMarkdownHtml): Promise<WechatRenderResult> {
   const theme = input.theme ?? getWechatTheme(input.themeId);
-  const rawHtml = await renderMarkdownHtml(input.markdown);
+  const rawHtml = await parse(input.markdown);
   const sourceDocument = new DOMParser().parseFromString(`<main id="loby-wechat-source">${rawHtml}</main>`, "text/html");
   const sourceRoot = sourceDocument.querySelector<HTMLElement>("#loby-wechat-source");
   if (!sourceRoot) throw new Error("公众号排版渲染失败");

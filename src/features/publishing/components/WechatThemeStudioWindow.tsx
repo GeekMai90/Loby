@@ -1,7 +1,7 @@
 /**
  * [INPUT]: 依赖 Tauri API、React 运行时、AI 助手运行与通用附件模块、写作库模块、发布模块、shared 公共契约
  * [OUTPUT]: 对外提供 WechatThemeStudioWindow，隔离应用默认 AI 设置与主题会话级临时模型选择
- * [POS]: 发布 feature 的界面组合单元，连接 发布 状态与共享 UI，不持有跨功能应用状态
+ * [POS]: 预览会话只复用无主题 HTML，每次重建排版；发布 feature 的界面组合单元，连接 发布 状态与共享 UI，不持有跨功能应用状态
  * [PROTOCOL]: 变更时更新此头部，然后检查 AGENTS.md
  */
 import { listen } from "@tauri-apps/api/event";
@@ -13,7 +13,7 @@ import { listAgentModels } from "@/features/assistant/model/agentRuntime";
 import { hasConversationMessages } from "@/features/assistant/model/conversations";
 import { useAgentStreamRun } from "@/features/assistant/hooks/useAgentStreamRun";
 import { loadProjects } from "@/features/library/model/persistence";
-import { renderWechatArticle, type WechatRenderResult } from "@/features/publishing/model/wechatRenderer";
+import { createWechatPreviewParser, renderWechatArticle, type WechatRenderResult } from "@/features/publishing/model/wechatRenderer";
 import { applyWechatThemeBaseStyleChange, type WechatThemeBaseStyleChange } from "@/features/publishing/model/wechatThemeBaseStyle";
 import { resolveWechatPreviewImages, sheetWechatTags } from "@/features/publishing/model/wechatPreview";
 import { isWechatThemeChangeRequestCurrent, parseWechatThemeAgentResult } from "@/features/publishing/model/wechatThemeChange";
@@ -71,6 +71,7 @@ interface StudioData {
 }
 
 export function WechatThemeStudioWindow() {
+  const [parsePreview] = useState(() => createWechatPreviewParser());
   const initialSettings = useMemo(() => loadAgentSettings(), []);
   const defaultAgentSelection = useMemo<AgentConversationSelection>(
     () => ({
@@ -209,13 +210,16 @@ export function WechatThemeStudioWindow() {
     setPreviewBusy(true);
     setPreviewError("");
     const markdown = resolveWechatPreviewImages(activeSheet.body, data.session.libraryPath, activeProject, activeSheet);
-    renderWechatArticle({
-      title: activeSheet.title,
-      markdown,
-      tags: sheetWechatTags(activeSheet),
-      themeId: theme.id,
-      theme,
-    })
+    renderWechatArticle(
+      {
+        title: activeSheet.title,
+        markdown,
+        tags: sheetWechatTags(activeSheet),
+        themeId: theme.id,
+        theme,
+      },
+      parsePreview,
+    )
       .then((next) => {
         if (!cancelled) setResult(next);
       })
@@ -228,7 +232,7 @@ export function WechatThemeStudioWindow() {
     return () => {
       cancelled = true;
     };
-  }, [activeProject, activeSheet, data, theme]);
+  }, [activeProject, activeSheet, data, parsePreview, theme]);
 
   function selectArticle(project: WritingProject, sheet: WritingSheet) {
     setActiveProjectId(project.id);

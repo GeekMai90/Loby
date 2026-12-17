@@ -1,14 +1,14 @@
 /**
  * [INPUT]: 依赖 lucide-react、React 运行时、shadcn/ui 基础控件、公众号主题/图床/草稿发布模态窗与 shared 写作契约
  * [OUTPUT]: 对外提供 WechatPublishDialog，组合主题预览、摘要/标题/排版复制、图床上传与带摘要预检的公众号草稿发布入口
- * [POS]: 发布 feature 的公众号预览界面；只负责选择主题与打开草稿确认模态窗，摘要和网络发布由草稿控制器所有
+ * [POS]: 预览会话只复用无主题 HTML，每次重建排版；发布 feature 的公众号预览界面；只负责选择主题与打开草稿确认模态窗，摘要和网络发布由草稿控制器所有
  * [PROTOCOL]: 变更时更新此头部，然后检查 AGENTS.md
  */
 import { Palette, Send, X } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogClose, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog";
-import { renderWechatArticle, type WechatRenderResult } from "@/features/publishing/model/wechatRenderer";
+import { createWechatPreviewParser, renderWechatArticle, type WechatRenderResult } from "@/features/publishing/model/wechatRenderer";
 import {
   collectWechatLocalImages,
   resolveWechatPreviewImagesWithOverrides,
@@ -57,6 +57,7 @@ export function WechatPublishDialog({
   onUpdateSheet,
   onPublished,
 }: WechatPublishDialogProps) {
+  const parsePreview = useMemo(() => (open ? createWechatPreviewParser() : undefined), [open]);
   const [themeId, setThemeId] = useState<WechatThemeId>(DEFAULT_WECHAT_THEME_ID);
   const [personalThemes, setPersonalThemes] = useState(() => [] as Awaited<ReturnType<typeof loadWechatThemeStore>>["themes"]);
   const [preferences, setPreferences] = useState<WechatThemePreferences>({
@@ -172,7 +173,7 @@ export function WechatPublishDialog({
       uploadedImageUrls,
     );
     const activeTheme = themes.find((theme) => theme.id === themeId) ?? getWechatTheme(themeId);
-    renderWechatArticle({ title: previewSheet.title, markdown, tags, themeId, theme: activeTheme })
+    renderWechatArticle({ title: previewSheet.title, markdown, tags, themeId, theme: activeTheme }, parsePreview)
       .then((next) => {
         if (!cancelled) setResult(next);
       })
@@ -188,7 +189,7 @@ export function WechatPublishDialog({
     return () => {
       cancelled = true;
     };
-  }, [libraryPath, open, previewProject, previewSheet, tags, themeId, themes, themesReady, uploadedImageUrls]);
+  }, [libraryPath, open, parsePreview, previewProject, previewSheet, tags, themeId, themes, themesReady, uploadedImageUrls]);
 
   const selectedTheme = themes.find((theme) => theme.id === themeId) ?? getWechatTheme(themeId);
 

@@ -4,6 +4,10 @@ All notable changes to Loby should be recorded here.
 
 This project uses a pragmatic changelog format while it is still pre-release.
 
+## 未发布
+
+- 加快公众号排版和主题工作室的预览切换，同一篇文章只换主题时复用 Markdown 解析结果。
+
 ## 0.6.3 - 2026-12-15
 
 - 优化停笔后的自动保存，减少文稿和历史版本较多时的界面卡顿。
