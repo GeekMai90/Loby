@@ -1,7 +1,7 @@
 /**
  * [INPUT]: 依赖 CodeMirror 6
  * [OUTPUT]: 对外提供 MarkdownSyntaxConstruct、collectMarkdownSyntaxConstructs、isMarkdownSyntaxConstructActive、markdownTableTransactionRequiresRebuild、markdownSyntaxDecorations，并渲染等高切换的分隔线、可编辑完整源码的链接、任务列表、围栏代码、GFM 表格及脚注定义
- * [POS]: 编辑器 feature 的 Markdown 所见即所得边界，统一语法显隐与光标编辑态；分隔线阅读态和源码态保持同一行盒，任务项与表格通过明确入口恢复源码，表格按需读取单元格，同表内移动光标复用块级装饰
+ * [POS]: 编辑器 feature 的 Markdown 所见即所得边界，按段落语法树复用行内标记，任务框点击时定位当前源码；分隔线阅读态和源码态保持同一行盒，任务项与表格通过明确入口恢复源码，表格按需读取单元格，同表内移动光标复用块级装饰
  * [PROTOCOL]: 变更时更新此头部，然后检查 AGENTS.md
  */
 import { syntaxTree } from "@codemirror/language";
@@ -72,15 +72,53 @@ export function collectMarkdownSyntaxConstructs(
   state: EditorState,
   ranges: readonly DocumentRange[] = [{ from: 0, to: state.doc.length }],
 ): MarkdownSyntaxConstruct[] {
+  return collectSyntax(state, ranges);
+}
+
+type ParagraphCache = WeakMap<ReturnType<typeof syntaxTree>, { from: number; items: MarkdownSyntaxConstruct[] }>;
+
+function shiftInline(item: MarkdownSyntaxConstruct, delta: number): MarkdownSyntaxConstruct {
+  if (!delta) return item;
+  return {
+    ...item,
+    from: item.from + delta,
+    to: item.to + delta,
+    contentFrom: item.contentFrom + delta,
+    contentTo: item.contentTo + delta,
+    markers: item.markers.map(({ from, to }) => ({ from: from + delta, to: to + delta })),
+  };
+}
+
+function collectSyntax(state: EditorState, ranges: readonly DocumentRange[], cache?: ParagraphCache) {
   const constructs: MarkdownSyntaxConstruct[] = [];
   const seen = new Set<string>();
   const tree = syntaxTree(state);
 
   for (const range of ranges) {
+    let paragraphStart = -1;
     tree.iterate({
       from: range.from,
       to: range.to,
       enter(ref) {
+        // 只复用语法树确认未变的完整单行段落。跨行、视口截断和外部上下文仍按原路径解析。
+        if (
+          cache &&
+          ranges.length === 1 &&
+          ref.name === "Paragraph" &&
+          ref.tree?.children.length &&
+          ref.from >= range.from &&
+          ref.to <= range.to
+        ) {
+          const line = state.doc.lineAt(ref.from);
+          if (line.from === ref.from && line.to === ref.to) {
+            const previous = cache.get(ref.tree);
+            if (previous) {
+              for (const item of previous.items) constructs.push(shiftInline(item, ref.from - previous.from));
+              return false;
+            }
+            paragraphStart = constructs.length;
+          }
+        }
         if (!STANDARD_CONSTRUCTS.has(ref.name)) return;
         const node = ref.node;
         const key = `${ref.name}:${node.from}:${node.to}`;
@@ -91,6 +129,12 @@ export function collectMarkdownSyntaxConstructs(
         seen.add(key);
         constructs.push(construct);
         if (ref.name === "Table") return false;
+      },
+      leave(ref) {
+        if (paragraphStart !== -1 && ref.name === "Paragraph" && ref.tree) {
+          cache?.set(ref.tree, { from: ref.from, items: constructs.slice(paragraphStart) });
+          paragraphStart = -1;
+        }
       },
     });
   }
@@ -467,14 +511,14 @@ function addTableSourceLineDecorations(state: EditorState, construct: MarkdownSy
 
 class TaskCheckboxWidget extends WidgetType {
   constructor(
-    private readonly checkPosition: number,
+    private readonly checkOffset: number,
     private readonly checked: boolean,
   ) {
     super();
   }
 
   eq(other: TaskCheckboxWidget) {
-    return other.checkPosition === this.checkPosition && other.checked === this.checked;
+    return other.checkOffset === this.checkOffset && other.checked === this.checked;
   }
 
   toDOM(view: EditorView) {
@@ -488,10 +532,14 @@ class TaskCheckboxWidget extends WidgetType {
     checkbox.addEventListener("click", (event) => {
       event.preventDefault();
       event.stopPropagation();
+      // 前文编辑会平移 widget，点击时从当前 DOM 定位 Markdown 标记。
+      if (!view.contentDOM.contains(checkbox)) return;
+      const position = view.posAtDOM(checkbox) + this.checkOffset;
+      if (!/^\[[ xX]\]$/.test(view.state.sliceDoc(position - 1, position + 2))) return;
       view.dispatch({
         changes: {
-          from: this.checkPosition,
-          to: this.checkPosition + 1,
+          from: position,
+          to: position + 1,
           insert: this.checked ? " " : "x",
         },
       });
@@ -591,14 +639,31 @@ function createTableWidgetRow(cells: string[], columnCount: number, header: bool
   return row;
 }
 
-function buildMarkdownSyntaxDecorations(view: EditorView): MarkdownSyntaxDecorations {
+// 固定样式共享 Decoration 实例，范围和脚注标签仍按当前文稿计算。
+const inlineMarks = new Map<string, Decoration>();
+function inlineMark(className: string, label?: string) {
+  if (label) return Decoration.mark({ class: className, attributes: { "data-footnote-label": label } });
+  let mark = inlineMarks.get(className);
+  if (!mark) {
+    mark = Decoration.mark({ class: className });
+    inlineMarks.set(className, mark);
+  }
+  return mark;
+}
+
+const hiddenMarker = Decoration.replace({});
+const taskLine = Decoration.line({ class: "cm-task-list-line" });
+const bulletLine = Decoration.line({ class: "cm-unordered-list-line" });
+
+function buildMarkdownSyntaxDecorations(view: EditorView, cache: ParagraphCache): MarkdownSyntaxDecorations {
   const decorations: Range<Decoration>[] = [];
   const atomicRanges: Range<Decoration>[] = [];
-  const constructs = collectMarkdownSyntaxConstructs(view.state, view.visibleRanges);
+  const constructs = collectSyntax(view.state, view.visibleRanges, cache);
+  const hasFocus = view.hasFocus;
   let hasFootnoteDefinition = false;
 
   for (const construct of constructs) {
-    const active = isMarkdownSyntaxConstructActive(view.state, construct, view.hasFocus);
+    const active = isMarkdownSyntaxConstructActive(view.state, construct, hasFocus);
     const headingLevel = getHeadingLevel(construct.kind);
     if (headingLevel) {
       decorations.push(
@@ -606,23 +671,23 @@ function buildMarkdownSyntaxDecorations(view: EditorView): MarkdownSyntaxDecorat
       );
     }
     if (construct.className && construct.contentFrom < construct.contentTo) {
-      const attributes = construct.kind === "FootnoteReference" && construct.label ? { "data-footnote-label": construct.label } : undefined;
-      decorations.push(Decoration.mark({ class: construct.className, attributes }).range(construct.contentFrom, construct.contentTo));
+      const label = construct.kind === "FootnoteReference" ? construct.label : undefined;
+      decorations.push(inlineMark(construct.className, label).range(construct.contentFrom, construct.contentTo));
     }
     if (construct.kind === "BulletListMarker") {
-      decorations.push(Decoration.line({ class: "cm-unordered-list-line" }).range(view.state.doc.lineAt(construct.from).from));
+      decorations.push(bulletLine.range(view.state.doc.lineAt(construct.from).from));
     }
     if (construct.kind === "TaskListItem") {
-      decorations.push(Decoration.line({ class: "cm-task-list-line" }).range(view.state.doc.lineAt(construct.from).from));
+      decorations.push(taskLine.range(view.state.doc.lineAt(construct.from).from));
       if (active) continue;
       const marker = construct.markers[0];
       const checkbox = Decoration.replace({
-        widget: new TaskCheckboxWidget(construct.checkPosition ?? marker.from, construct.checked === true),
+        widget: new TaskCheckboxWidget((construct.checkPosition ?? marker.from) - marker.from, construct.checked === true),
       }).range(marker.from, marker.to);
       decorations.push(checkbox);
       atomicRanges.push(checkbox);
       if (construct.checked && construct.contentFrom < construct.contentTo) {
-        decorations.push(Decoration.mark({ class: "cm-task-list-content-completed" }).range(construct.contentFrom, construct.contentTo));
+        decorations.push(inlineMark("cm-task-list-content-completed").range(construct.contentFrom, construct.contentTo));
       }
       continue;
     }
@@ -661,12 +726,12 @@ function buildMarkdownSyntaxDecorations(view: EditorView): MarkdownSyntaxDecorat
     if (active) continue;
     if (construct.kind === "BulletListMarker") {
       const marker = construct.markers[0];
-      decorations.push(Decoration.mark({ class: "cm-unordered-list-marker-rendered" }).range(marker.from, marker.to));
+      decorations.push(inlineMark("cm-unordered-list-marker-rendered").range(marker.from, marker.to));
       continue;
     }
     for (const marker of construct.markers) {
       if (marker.from >= marker.to) continue;
-      const replacement = Decoration.replace({}).range(marker.from, marker.to);
+      const replacement = hiddenMarker.range(marker.from, marker.to);
       decorations.push(replacement);
       atomicRanges.push(replacement);
     }
@@ -698,9 +763,10 @@ const markdownSyntaxViewDecorations = ViewPlugin.fromClass(
     decorations: DecorationSet;
     atomicRanges: DecorationSet;
     private constructs: MarkdownSyntaxConstruct[];
+    private readonly paragraphs: ParagraphCache = new WeakMap();
 
     constructor(view: EditorView) {
-      const result = buildMarkdownSyntaxDecorations(view);
+      const result = buildMarkdownSyntaxDecorations(view, this.paragraphs);
       this.decorations = result.decorations;
       this.atomicRanges = result.atomicRanges;
       this.constructs = result.constructs;
@@ -717,7 +783,7 @@ const markdownSyntaxViewDecorations = ViewPlugin.fromClass(
       ) {
         return;
       }
-      const result = buildMarkdownSyntaxDecorations(update.view);
+      const result = buildMarkdownSyntaxDecorations(update.view, this.paragraphs);
       this.decorations = result.decorations;
       this.atomicRanges = result.atomicRanges;
       this.constructs = result.constructs;

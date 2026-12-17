@@ -6,6 +6,7 @@ This project uses a pragmatic changelog format while it is still pre-release.
 
 ## 未发布
 
+- 编辑和滚动时复用未变化段落的行内排版信息，减少在任务列表前输入时重复创建复选框的开销。
 - 减少编辑长表格时的重复计算，让表内移动光标、输入和滚动更流畅。
 - 加快公众号排版和主题工作室的预览切换，同一篇文章只换主题时复用 Markdown 解析结果。
 
