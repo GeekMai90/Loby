@@ -1,7 +1,7 @@
 /**
  * [INPUT]: 依赖 CodeMirror 6
  * [OUTPUT]: 对外提供 MarkdownSyntaxConstruct、collectMarkdownSyntaxConstructs、isMarkdownSyntaxConstructActive、markdownTableTransactionRequiresRebuild、markdownSyntaxDecorations，并渲染等高切换的分隔线、可编辑完整源码的链接、任务列表、围栏代码、GFM 表格及脚注定义
- * [POS]: 编辑器 feature 的 Markdown 所见即所得边界，统一语法显隐与光标编辑态；分隔线阅读态和源码态保持同一行盒，任务项与表格通过明确入口恢复源码，装饰仅在相关语法或选区命中时重建
+ * [POS]: 编辑器 feature 的 Markdown 所见即所得边界，统一语法显隐与光标编辑态；分隔线阅读态和源码态保持同一行盒，任务项与表格通过明确入口恢复源码，表格按需读取单元格，同表内移动光标复用块级装饰
  * [PROTOCOL]: 变更时更新此头部，然后检查 AGENTS.md
  */
 import { syntaxTree } from "@codemirror/language";
@@ -130,15 +130,8 @@ function createStandardConstruct(
   if (name === "Table") {
     const header = findDirectChild(node, "TableHeader");
     if (!header) return null;
-    const headers = collectTableCells(state, header);
-    const rows: string[][] = [];
-    let child = node.firstChild;
-
-    while (child) {
-      if (child.name === "TableRow") rows.push(collectTableCells(state, child));
-      child = child.nextSibling;
-    }
-
+    // 源码行和选区判断只需要边界，只有阅读态 widget 或显式读取才需要单元格。
+    let data: MarkdownTableData | undefined;
     return {
       kind: name,
       from: node.from,
@@ -146,7 +139,16 @@ function createStandardConstruct(
       contentFrom: node.from,
       contentTo: node.to,
       markers: [],
-      table: { headers, rows },
+      get table() {
+        if (!data) {
+          const rows: string[][] = [];
+          for (let child = node.firstChild; child; child = child.nextSibling) {
+            if (child.name === "TableRow") rows.push(collectTableCells(state, child));
+          }
+          data = { headers: collectTableCells(state, header), rows };
+        }
+        return data;
+      },
     };
   }
 
@@ -742,7 +744,7 @@ const horizontalRuleSourceInteraction = EditorView.domEventHandlers({
   },
 });
 
-function buildMarkdownTableDecorations(state: EditorState): DecorationSet {
+function buildMarkdownTableDecorations(state: EditorState) {
   const decorations: Range<Decoration>[] = [];
   const tree = syntaxTree(state);
 
@@ -750,7 +752,7 @@ function buildMarkdownTableDecorations(state: EditorState): DecorationSet {
     enter(reference) {
       if (reference.name !== "Table") return;
       const construct = createStandardConstruct(state, "Table", reference.node);
-      if (construct?.table && !isMarkdownSyntaxConstructActive(state, construct)) {
+      if (construct && !isMarkdownSyntaxConstructActive(state, construct) && construct.table) {
         decorations.push(
           Decoration.replace({ block: true, widget: new MarkdownTableWidget(construct.table) }).range(construct.from, construct.to),
         );
@@ -759,21 +761,18 @@ function buildMarkdownTableDecorations(state: EditorState): DecorationSet {
     },
   });
 
-  return Decoration.set(decorations, true);
+  return { decorations: Decoration.set(decorations, true), tree };
+}
+
+function tableAt(state: EditorState, position: number) {
+  const tree = syntaxTree(state);
+  let node: typeof tree.topNode | null = tree.resolveInner(position, position === state.doc.length ? -1 : 1);
+  while (node && node.name !== "Table") node = node.parent;
+  return node;
 }
 
 function selectionTouchesTableSyntax(state: EditorState): boolean {
-  const tree = syntaxTree(state);
-  for (const range of state.selection.ranges) {
-    for (const position of range.empty ? [range.head] : [range.from, range.to]) {
-      let node: ReturnType<(typeof tree)["resolveInner"]> | null = tree.resolveInner(position, position === state.doc.length ? -1 : 1);
-      while (node) {
-        if (node.name === "Table") return true;
-        node = node.parent;
-      }
-    }
-  }
-  return false;
+  return state.selection.ranges.some((range) => tableAt(state, range.from) || (!range.empty && tableAt(state, range.to)));
 }
 
 function decorationTouchesChangedRange(decorations: DecorationSet, transaction: Transaction): boolean {
@@ -808,24 +807,46 @@ function changedLinesContainTableSignal(transaction: Transaction): boolean {
   return containsSignal;
 }
 
-export function markdownTableTransactionRequiresRebuild(decorations: DecorationSet, transaction: Transaction): boolean {
+export function markdownTableTransactionRequiresRebuild(decorations: DecorationSet, transaction: Transaction, canReuse = true): boolean {
   if (transaction.docChanged) {
     if (decorationTouchesChangedRange(decorations, transaction) || changedLinesContainTableSignal(transaction)) return true;
   }
-  return (
-    Boolean(transaction.selection) &&
-    (selectionTouchesTableSyntax(transaction.startState) || selectionTouchesTableSyntax(transaction.state))
-  );
+  if (!transaction.selection) return false;
+  const { startState, state } = transaction;
+  const before = startState.selection;
+  const after = state.selection;
+  // 仅放行同一语法树、同一表格内部的单光标移动。跨表、选区和正文变化走原路径。
+  if (
+    canReuse &&
+    !transaction.docChanged &&
+    before.ranges.length === 1 &&
+    after.ranges.length === 1 &&
+    before.main.empty &&
+    after.main.empty &&
+    syntaxTree(startState) === syntaxTree(state)
+  ) {
+    const table = tableAt(startState, before.main.head);
+    if (table && after.main.head >= table.from && after.main.head < table.to) return false;
+    return Boolean(table || tableAt(state, after.main.head));
+  }
+  return selectionTouchesTableSyntax(startState) || selectionTouchesTableSyntax(state);
 }
 
-const markdownTableDecorations = StateField.define<DecorationSet>({
+const markdownTableDecorations = StateField.define<{ decorations: DecorationSet; tree: ReturnType<typeof syntaxTree> | null }>({
   create: buildMarkdownTableDecorations,
-  update(decorations, transaction) {
-    if (!transaction.docChanged && !transaction.selection) return decorations;
-    if (markdownTableTransactionRequiresRebuild(decorations, transaction)) return buildMarkdownTableDecorations(transaction.state);
-    return transaction.docChanged ? decorations.map(transaction.changes) : decorations;
+  update(value, transaction) {
+    if (!transaction.docChanged && !transaction.selection) return value;
+    // 后台解析可独立推进，只有上次重建所用的语法树仍有效时才能复用。
+    const { decorations, tree } = value;
+    if (markdownTableTransactionRequiresRebuild(decorations, transaction, tree === syntaxTree(transaction.startState))) {
+      return buildMarkdownTableDecorations(transaction.state);
+    }
+    return transaction.docChanged ? { decorations: decorations.map(transaction.changes), tree: null } : value;
   },
-  provide: (field) => [EditorView.decorations.from(field), EditorView.atomicRanges.of((view) => view.state.field(field))],
+  provide: (field) => [
+    EditorView.decorations.from(field, (value) => value.decorations),
+    EditorView.atomicRanges.of((view) => view.state.field(field).decorations),
+  ],
 });
 
 export const markdownSyntaxDecorations: Extension = [

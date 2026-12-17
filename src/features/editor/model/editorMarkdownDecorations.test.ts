@@ -2,10 +2,11 @@
 /**
  * [INPUT]: 依赖 CodeMirror 6、Vitest、Loby Markdown 扩展与 Markdown 所见即所得装饰器
  * [OUTPUT]: 验证语法标记显隐、链接完整源码编辑、可点击编辑的分隔线、围栏代码、任务复选框、GFM 表格无滚动切换与增量失效、自定义 Markdown 样式及中文标点相邻粗体
- * [POS]: 编辑器 Markdown 装饰层的交互回归测试，覆盖阅读态结构的真实指针命中与光标源码编辑态切换，并锁定表格激活不重复滚动、普通输入不触发全文重建
+ * [POS]: 编辑器 Markdown 装饰层的交互回归测试，覆盖阅读态结构的真实指针命中与光标源码编辑态切换，并锁定表格激活不重复滚动、同表移动复用装饰、中文组合输入与按需读取单元格
  * [PROTOCOL]: 变更时更新此头部，然后检查 AGENTS.md
  */
 import { markdown } from "@codemirror/lang-markdown";
+import { ensureSyntaxTree } from "@codemirror/language";
 import { EditorState } from "@codemirror/state";
 import { Decoration, EditorView } from "@codemirror/view";
 import { describe, expect, it, vi } from "vitest";
@@ -385,6 +386,87 @@ describe("editorMarkdownDecorations", () => {
 
     const enterTable = state.update({ selection: { anchor: tableFrom + 2 } });
     expect(markdownTableTransactionRequiresRebuild(Decoration.none, enterTable)).toBe(true);
+  });
+
+  it("reads table cells only when requested and keeps each snapshot independent", () => {
+    const doc = "| 模块 | 状态 |\n| --- | --- |\n| 编辑器 | 已支持 |";
+    const state = createState(doc);
+    const read = vi.spyOn(state, "sliceDoc");
+    const table = collectMarkdownSyntaxConstructs(state).find((item) => item.kind === "Table");
+    expect(read).not.toHaveBeenCalled();
+    const next = state.update({ changes: { from: doc.indexOf("编辑器"), insert: "新" } }).state;
+    expect(table?.table?.rows).toEqual([["编辑器", "已支持"]]);
+    const count = read.mock.calls.length;
+    expect(count).toBeGreaterThan(0);
+    expect(table?.table?.headers).toEqual(["模块", "状态"]);
+    expect(read).toHaveBeenCalledTimes(count);
+    expect(collectMarkdownSyntaxConstructs(next).find((item) => item.kind === "Table")?.table?.rows).toEqual([["新编辑器", "已支持"]]);
+  });
+
+  it("reuses a table only for a single cursor moving within unchanged source", () => {
+    const source = "| 模块 | 状态 |\n| --- | --- |\n| 编辑器 | 已支持 |";
+    const doc = source + "\n\n正文\n\n" + source;
+    const state = createState(doc, 2);
+    const inside = doc.indexOf("编辑器");
+    const move = (anchor: number, head = anchor) =>
+      markdownTableTransactionRequiresRebuild(Decoration.none, state.update({ selection: { anchor, head } }));
+    expect(move(inside)).toBe(false);
+    expect(move(0)).toBe(false);
+    expect(move(doc.lastIndexOf("编辑器"))).toBe(true);
+    expect(move(doc.indexOf("正文"))).toBe(true);
+    expect(move(inside, 1)).toBe(true);
+    const edit = state.update({ changes: { from: 2, insert: "新" }, selection: { anchor: 3 } });
+    expect(markdownTableTransactionRequiresRebuild(Decoration.none, edit)).toBe(true);
+  });
+
+  it("picks up tables parsed in the background on the next cursor move inside the first table", () => {
+    const doc = "| 模块 | 状态 |\n| --- | --- |\n| 编辑器 | 已支持 |\n\n".repeat(400);
+    const state = EditorState.create({
+      doc,
+      selection: { anchor: 2 },
+      extensions: [markdown({ extensions: lobyMarkdownExtensions }), markdownSyntaxDecorations],
+    });
+    expect(ensureSyntaxTree(state, doc.length, 2000)).not.toBeNull();
+    const parsed = state.update({}).state;
+    const moved = parsed.update({ selection: { anchor: 3 } }).state;
+    const blocks = moved.facet(EditorView.decorations).filter((set) => typeof set !== "function");
+    expect(blocks.some((set) => set.size === 399)).toBe(true);
+  });
+
+  it("preserves Chinese composition replacements, cursor and rendered cells across table switches", () => {
+    const source = "| 模块 | 状态 |\n| --- | --- |\n| 编辑器 | 已支持 |";
+    const doc = source + "\n\n正文\n\n" + source;
+    const from = doc.indexOf("编辑器");
+    const parent = document.body.appendChild(document.createElement("div"));
+    const view = new EditorView({
+      parent,
+      doc,
+      selection: { anchor: from },
+      extensions: [markdown({ extensions: lobyMarkdownExtensions }), markdownSyntaxDecorations],
+    });
+    try {
+      view.focus();
+      for (const insert of ["z", "zh", "zhong", "中", "中文"]) {
+        view.dispatch({
+          changes: { from, to: view.state.selection.main.head, insert },
+          selection: { anchor: from + insert.length },
+          userEvent: "input.type.compose",
+        });
+        expect(view.state.selection.main.head).toBe(from + insert.length);
+        expect(view.state.doc.toString()).toBe(doc.slice(0, from) + insert + doc.slice(from));
+        expect(parent.querySelectorAll(".cm-table-line")).toHaveLength(3);
+      }
+      view.dispatch({ selection: { anchor: from + 1 } });
+      expect(parent.querySelectorAll(".cm-table-widget")).toHaveLength(1);
+      view.dispatch({ selection: { anchor: view.state.doc.toString().lastIndexOf("编辑器") } });
+      expect(parent.querySelector(".cm-table-widget")?.textContent).toContain("中文编辑器");
+      view.dispatch({ selection: { anchor: view.state.doc.toString().indexOf("正文") } });
+      expect(parent.querySelectorAll(".cm-table-widget")).toHaveLength(2);
+      expect(parent.querySelectorAll(".cm-table-line")).toHaveLength(0);
+    } finally {
+      view.destroy();
+      parent.remove();
+    }
   });
 
   it("keeps a mapped table widget clickable after text is inserted before it", () => {
