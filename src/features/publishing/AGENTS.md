@@ -8,6 +8,8 @@ hooks/ - 项目导出状态、应用级发布目标状态与浏览器副作用�
 model/ - 渠道/发布目标契约、GitHub 博客与帮助中心 payload、渲染器、主题注册/存储/会话、预览与 Tauri API 适配
 </directory>
 
+`model/wechatRenderer.ts` 的 createWechatPreviewParser 由公众号排版弹窗与主题工作室各自创建，仅复用最近一次图片地址替换后完全相同的 Markdown 解析任务。关闭弹窗或卸载窗口即释放，解析失败可重试。主题变换、清洗、样式内联与复制继续使用本次排版结果，草稿发布独立解析。
+
 `model/summaryPreflight.ts` 统一在最终发布操作前为摘要为空的单篇或项目范围文稿调用 app 注入的摘要生成器；app 只在默认 Provider 已配置时注入它，没有可用 AI 时保留空摘要并继续发布；已有 `description` 原样复用，生成结果随正常文稿元信息回写。
 
 `components/PublishingTargetDialog.tsx` 是项目发布绑定到具体对话框的分流 host：只解析 ready 的 target ID，按 Hugo 博客或 Starlight 文档站选择对应 lazy surface，并把项目写回、设置入口和摘要生成器作为 app 回调注入；不拥有发布结果或项目状态。

@@ -2,7 +2,7 @@
 
 /**
  * [INPUT]: 依赖 React DOM、Vitest、公众号主题/图床/草稿 API mock 与 WechatPublishDialog
- * [OUTPUT]: 验证主题预览、临时图床替换及草稿确认模态窗到打字机进度和远端身份回写
+ * [OUTPUT]: 验证预览解析会话隔离、主题预览、临时图床替换及草稿确认模态窗到打字机进度和远端身份回写
  * [POS]: publishing 的公众号预览集成测试，保护预览按钮不直接发布、源 Markdown 不改写与四状态交互
  * [PROTOCOL]: 变更时更新此头部，然后检查 AGENTS.md
  */
@@ -141,23 +141,25 @@ describe("WechatPublishDialog", () => {
     document.body.append(container);
     const root = createRoot(container);
 
-    await act(async () => {
-      root.render(
-        createElement(WechatPublishDialog, {
-          open: true,
-          project: currentProject,
-          sheet: currentProject.sheets[0]!,
-          libraryPath: "/tmp/loby-library",
-          onClose: vi.fn(),
-          onOpenImageHostingSettings: vi.fn(),
-          onOpenSettings: vi.fn(),
-          onPublished: vi.fn(),
-        }),
-      );
-      await Promise.resolve();
-      await Promise.resolve();
-    });
+    const showDialog = (open: boolean) =>
+      act(async () => {
+        root.render(
+          createElement(WechatPublishDialog, {
+            open,
+            project: currentProject,
+            sheet: currentProject.sheets[0]!,
+            libraryPath: "/tmp/loby-library",
+            onClose: vi.fn(),
+            onOpenImageHostingSettings: vi.fn(),
+            onOpenSettings: vi.fn(),
+            onPublished: vi.fn(),
+          }),
+        );
+        await Promise.resolve();
+        await Promise.resolve();
+      });
 
+    await showDialog(true);
     expect(renderWechatArticleMock).toHaveBeenCalledTimes(1);
     expect(renderWechatArticleMock.mock.calls[0]?.[0]).toMatchObject({
       title: "当前用户文章",
@@ -228,6 +230,17 @@ describe("WechatPublishDialog", () => {
     await act(async () => document.querySelector<HTMLButtonElement>('[aria-label="切换到 HTML 源码"]')?.click());
     expect(document.querySelector('[data-preview-content="html"]')).not.toBeNull();
     expect(document.querySelector('[aria-label="切换到富文本预览"]')).not.toBeNull();
+
+    const firstParser = renderWechatArticleMock.mock.calls[0]?.[1];
+    expect(firstParser).toBeTypeOf("function");
+    await act(async () => themeButtons[0]!.click());
+    expect(renderWechatArticleMock.mock.calls.at(-1)?.[0].themeId).not.toBe(selectedTheme.id);
+    expect(renderWechatArticleMock.mock.calls.at(-1)?.[1]).toBe(firstParser);
+    await showDialog(false);
+    await showDialog(true);
+    const reopenedParser = renderWechatArticleMock.mock.calls.at(-1)?.[1];
+    expect(reopenedParser).toBeTypeOf("function");
+    expect(reopenedParser).not.toBe(firstParser);
 
     await act(async () => root.unmount());
     container.remove();
