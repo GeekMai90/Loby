@@ -2,7 +2,7 @@
 /**
  * [INPUT]: 依赖 CodeMirror 6、Vitest、Loby Markdown 扩展与 Markdown 所见即所得装饰器
  * [OUTPUT]: 验证语法标记显隐、链接完整源码编辑、可点击编辑的分隔线、围栏代码、任务复选框、GFM 表格无滚动切换与增量失效、自定义 Markdown 样式及中文标点相邻粗体
- * [POS]: 编辑器 Markdown 装饰层的交互回归测试，覆盖阅读态结构的真实指针命中与光标源码编辑态切换，并锁定表格激活不重复滚动、同表移动复用装饰、中文组合输入与按需读取单元格
+ * [POS]: 编辑器 Markdown 装饰层的交互回归测试，覆盖段落复用、任务位置平移与光标源码编辑态切换，并锁定表格激活不重复滚动、同表移动复用装饰、中文组合输入与按需读取单元格
  * [PROTOCOL]: 变更时更新此头部，然后检查 AGENTS.md
  */
 import { markdown } from "@codemirror/lang-markdown";
@@ -297,6 +297,68 @@ describe("editorMarkdownDecorations", () => {
 
     view.destroy();
     parent.remove();
+  });
+
+  it("retains checkboxes after preceding edits and toggles only the current marker", () => {
+    const doc = "开头\n\n- [ ] 第一项\n-  [X] 第二项\n- [ ] 第三项";
+    const parent = document.body.appendChild(document.createElement("div"));
+    const view = new EditorView({ parent, doc, extensions: [markdown({ extensions: lobyMarkdownExtensions }), markdownSyntaxDecorations] });
+    try {
+      const boxes = () => parent.querySelectorAll<HTMLButtonElement>(".cm-task-checkbox");
+      const second = boxes()[1];
+      view.dispatch({ changes: { from: 1, insert: "新的中文🙂" } });
+      expect(boxes()[1]).toBe(second);
+      second.click();
+      expect(view.state.doc.toString()).toBe("开新的中文🙂头\n\n- [ ] 第一项\n-  [ ] 第二项\n- [ ] 第三项");
+      view.dispatch({ changes: { from: 0, to: view.state.doc.line(3).to + 1 } });
+      // 光标随删除落到新首行，首项恢复源码，末项仍显示复选框。
+      expect(boxes()).toHaveLength(1);
+      boxes()[0].click();
+      expect(view.state.doc.toString()).toBe("-  [ ] 第二项\n- [x] 第三项");
+    } finally {
+      view.destroy();
+      parent.remove();
+    }
+  });
+
+  it("matches a fresh render after paragraph shifts, syntax changes and composition updates", () => {
+    const doc = "序言\n\n**强调**、*斜体*、[链接](https://example.org)、==高亮== 和 [^a]\n\n[^a]: 说明";
+    const parent = document.body.appendChild(document.createElement("div"));
+    const extensions = [markdown({ extensions: lobyMarkdownExtensions }), markdownSyntaxDecorations];
+    const view = new EditorView({ parent, doc, extensions });
+    const snapshot = (editor: EditorView) => {
+      const ranges: number[][] = [];
+      for (const getRanges of editor.state.facet(EditorView.atomicRanges)) {
+        getRanges(editor).between(0, editor.state.doc.length, (from, to) => {
+          ranges.push([from, to]);
+        });
+      }
+      return { html: editor.contentDOM.innerHTML, ranges };
+    };
+    const compare = () => {
+      const fresh = new EditorView({ doc: view.state.doc, selection: view.state.selection, extensions });
+      try {
+        expect(snapshot(view)).toEqual(snapshot(fresh));
+      } finally {
+        fresh.destroy();
+      }
+    };
+    try {
+      let prefixLength = 2;
+      for (const insert of ["n", "ni", "你好🙂", "你好\n\n新段落", "~~~", "序言"]) {
+        view.dispatch({ changes: { from: 0, to: prefixLength, insert }, userEvent: "input.type.compose" });
+        prefixLength = insert.length;
+        compare();
+      }
+      const position = view.state.doc.toString().indexOf("强调");
+      view.dispatch({ changes: { from: position - 1, to: position, insert: "!" } });
+      compare();
+      view.dispatch({ changes: { from: position - 1, to: position, insert: "*" } });
+      compare();
+    } finally {
+      view.destroy();
+      parent.remove();
+    }
   });
 
   it("restores the full task marker when the cursor enters the item", () => {
